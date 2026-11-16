@@ -1,0 +1,1305 @@
+esphome:
+  name: washing-machine
+  friendly_name: Washing Machine
+  includes:
+    - <soc/gpio_struct.h>
+    - <soc/gpio_reg.h>
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          // Attach zero-overhead IRAM hardware interrupts to GPIO34 (SCL) & GPIO35 (SDA)
+          // GPIO34 = Bit 2 of GPIO_IN1_REG (34 - 32 = 2)
+          // GPIO35 = Bit 3 of GPIO_IN1_REG (35 - 32 = 3)
+          gpio_install_isr_service(0);
+          gpio_set_intr_type(GPIO_NUM_34, GPIO_INTR_POSEDGE);
+          gpio_set_intr_type(GPIO_NUM_35, GPIO_INTR_ANYEDGE);
+          gpio_isr_handler_add(GPIO_NUM_34, [](void*) IRAM_ATTR {
+            uint32_t in1 = REG_READ(GPIO_IN1_REG);
+            bool scl = (in1 >> 2) & 1;
+            bool sda = (in1 >> 3) & 1;
+            if (!scl || !id(i2c_active)) return;
+            if (id(i2c_bit_idx) < 8) {
+              id(i2c_curr_byte) = (id(i2c_curr_byte) << 1) | (sda ? 1 : 0);
+              id(i2c_bit_idx)++;
+            } else {
+              // 9th clock pulse: ACK (0) or NACK (1)
+              uint16_t token = (uint16_t(id(i2c_curr_byte)) << 1) | (sda ? 1 : 0);
+              uint8_t next_head = (id(i2c_ring_head) + 1) & 0x7F;
+              if (next_head != id(i2c_ring_tail)) {
+                id(i2c_ring_buf)[id(i2c_ring_head)] = token;
+                id(i2c_ring_head) = next_head;
+              }
+              id(i2c_curr_byte) = 0;
+              id(i2c_bit_idx) = 0;
+            }
+          }, nullptr);
+          gpio_isr_handler_add(GPIO_NUM_35, [](void*) IRAM_ATTR {
+            uint32_t in1_a = REG_READ(GPIO_IN1_REG);
+            bool scl_a = (in1_a >> 2) & 1;
+            if (!scl_a) return;  // Data transitions while SCL is LOW are normal I2C bits
+            bool sda_a = (in1_a >> 3) & 1;
+            // Anti-glitch double-sample: verify SCL remains stably HIGH and SDA settled
+            // (eliminates false Repeated-Start [Sr] splits during ACU SCL clock-stretching)
+            asm volatile("nop; nop; nop; nop; nop; nop; nop; nop;");
+            uint32_t in1_b = REG_READ(GPIO_IN1_REG);
+            bool scl_b = (in1_b >> 2) & 1;
+            bool sda_b = (in1_b >> 3) & 1;
+            if (!scl_b || (sda_a != sda_b)) return;
+
+            if (!sda_b) {
+              // SDA fell while SCL is stably HIGH -> I2C START / REPEATED START condition
+              uint8_t next_head = (id(i2c_ring_head) + 1) & 0x7F;
+              if (next_head != id(i2c_ring_tail)) {
+                id(i2c_ring_buf)[id(i2c_ring_head)] = 0xFF01;  // START marker
+                id(i2c_ring_head) = next_head;
+              }
+              id(i2c_active) = true;
+              id(i2c_curr_byte) = 0;
+              id(i2c_bit_idx) = 0;
+            } else if (id(i2c_active)) {
+              // SDA rose while SCL is stably HIGH -> I2C STOP condition
+              uint8_t next_head = (id(i2c_ring_head) + 1) & 0x7F;
+              if (next_head != id(i2c_ring_tail)) {
+                id(i2c_ring_buf)[id(i2c_ring_head)] = 0xFF02;  // STOP marker
+                id(i2c_ring_head) = next_head;
+              }
+              id(i2c_active) = false;
+              id(i2c_bit_idx) = 0;
+            }
+          }, nullptr);
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+api:
+  encryption:
+    key: !secret washing_machine__encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  output_power: 14dB
+  power_save_mode: none
+  ap:
+    ssid: Washing Machine Fallback Hotspot
+    password: !secret fallback_ap_password
+    
+web_server:
+  port: 80
+
+logger:
+  level: INFO
+
+globals:
+  - id: led_last_high_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: led_last_low_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: button_busy
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  # Passive I2C ISR Sniffer State (GPIO34 = SCL, GPIO35 = SDA)
+  - id: i2c_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: i2c_curr_byte
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: i2c_bit_idx
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: i2c_ring_buf
+    type: uint16_t[128]
+    restore_value: no
+  - id: i2c_ring_head
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: i2c_ring_tail
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  # Delta-Only I2C Frame Accumulator & TX/RX Deduplication State
+  - id: i2c_frame_accum
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: i2c_byte_count
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: i2c_frame_nacked
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: i2c_frame_is_read
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: i2c_prev_tx_frame
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: i2c_prev_rx_frame
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: i2c_last_tx_log_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: i2c_last_rx_log_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: i2c_last_activity_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  # Raw 9-Bit I2C Token Buffer for A5 EE + 1-Bit Clock-Stretch Slip Recovery
+  - id: i2c_raw_tokens
+    type: uint16_t[96]
+    restore_value: no
+  - id: i2c_raw_len
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  # Decoded Command 0x60 State Register (7 payload bytes)
+  - id: reg60_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: reg60_s0
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg60_s1
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg60_s2
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg60_s3
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg60_s4
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg60_s5
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg60_s6
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  # Decoded Command 0x61 / 0x62 Menu & Options Register (11 payload bytes)
+  - id: reg62_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: reg62_b0
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b1
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b2
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b3
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b4
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b5
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b6
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg62_b9
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  # Decoded Command 0x20 Elapsed / Sub-Cycle Timer Telemetry
+  - id: reg20_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: reg20_elapsed_min
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  # Remaining Time Countdown, Nominal Program Duration & Key Lock Tracking
+  - id: nominal_program_minutes
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: remaining_minutes
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: was_running
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: key_lock_active
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: clean_press_start_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+# ==============================================================================
+# 1. LIVE HARDWARE SENSORS (Physical Button Presses, Blue LED, Buzzer, & I2C Bus)
+# ==============================================================================
+binary_sensor:
+  - platform: status
+    name: "Controller Online"
+    entity_category: diagnostic
+
+  # Passive I2C Bus Pins (Input-only GPIOs 34 & 35 — zero electrical bus loading)
+  - platform: gpio
+    id: i2c_scl_pin
+    internal: true
+    pin:
+      number: GPIO34
+      mode:
+        input: true
+
+  - platform: gpio
+    id: i2c_sda_pin
+    internal: true
+    pin:
+      number: GPIO35
+      mode:
+        input: true
+
+  - platform: template
+    name: "I2C Bus Active"
+    id: i2c_bus_active
+    icon: "mdi:bus-clock"
+    entity_category: diagnostic
+    lambda: |-
+      return (id(i2c_last_activity_ms) != 0) && ((millis() - id(i2c_last_activity_ms)) < 6000);
+
+  - platform: template
+    name: "Door Closed"
+    id: door_closed
+    device_class: door
+    lambda: |-
+      if (!id(reg60_valid)) return false;
+      return (id(reg60_s1) & 0x08) == 0;
+
+  - platform: template
+    name: "Door Locked"
+    id: door_locked
+    device_class: lock
+    lambda: |-
+      if (!id(reg60_valid)) return false;
+      return (id(reg60_s1) & 0x80) == 0;
+
+  - platform: template
+    name: "FreshCare+"
+    id: freshcare_active
+    icon: "mdi:weather-windy"
+    lambda: |-
+      if (!id(reg62_valid)) return false;
+      return id(reg62_b4) == 0x02;
+
+  - platform: template
+    name: "Start Delay Active"
+    id: start_delay_active
+    icon: "mdi:clock-start"
+    lambda: |-
+      if (!id(reg62_valid)) return false;
+      return id(reg62_b5) > 0x01;
+
+  - platform: template
+    name: "Key Lock"
+    id: key_lock_sensor
+    device_class: lock
+    icon: "mdi:key-variant"
+    lambda: |-
+      return !id(key_lock_active);
+
+  - platform: template
+    name: "Fault Active"
+    id: fault_active
+    device_class: problem
+    lambda: |-
+      if (!id(reg60_valid)) return false;
+      return id(reg60_s4) != 0x00;
+
+  - platform: template
+    name: "Water Filter Clogged"
+    id: filter_clogged
+    device_class: problem
+    icon: "mdi:filter-remove"
+    lambda: |-
+      if (!id(reg60_valid)) return false;
+      return id(reg60_s4) == 0x05;
+
+  - platform: template
+    name: "No Water"
+    id: no_water_fault
+    device_class: problem
+    icon: "mdi:water-off"
+    lambda: |-
+      if (!id(reg60_valid)) return false;
+      return (id(reg60_s4) == 0x01 || id(reg60_s4) == 0x10);
+
+  - platform: gpio
+    name: "Start/Pause Blue LED Raw"
+    id: start_led_raw
+    internal: true
+    pin:
+      number: GPIO36
+      mode:
+        input: true
+    on_press:
+      then:
+        - lambda: 'id(led_last_high_ms) = millis();'
+    on_release:
+      then:
+        - lambda: 'id(led_last_low_ms) = millis();'
+
+  - platform: gpio
+    name: "Power Button Physical"
+    icon: "mdi:power"
+    pin:
+      number: GPIO18
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+
+  - platform: gpio
+    name: "Start/Pause Button Physical"
+    icon: "mdi:play-pause"
+    pin:
+      number: GPIO32
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+
+  - platform: gpio
+    name: "FreshCare+ Button Physical"
+    icon: "mdi:weather-windy"
+    pin:
+      number: GPIO33
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+
+  - platform: gpio
+    name: "Clean+/Lock Button Physical"
+    icon: "mdi:shimmer"
+    pin:
+      number: GPIO25
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+    on_press:
+      - lambda: 'id(clean_press_start_ms) = millis();'
+    on_release:
+      - lambda: |-
+          if (id(clean_press_start_ms) != 0 && (millis() - id(clean_press_start_ms)) >= 2800) {
+            id(key_lock_active) = !id(key_lock_active);
+          }
+          id(clean_press_start_ms) = 0;
+
+  - platform: gpio
+    name: "Temperature Button Physical"
+    icon: "mdi:thermometer"
+    pin:
+      number: GPIO26
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+
+  - platform: gpio
+    name: "Spin Button Physical"
+    icon: "mdi:fan"
+    pin:
+      number: GPIO27
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+
+  - platform: gpio
+    name: "Intensive Rinse Button Physical"
+    icon: "mdi:water-plus"
+    pin:
+      number: GPIO14
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+    filters:
+      - delayed_on: 30ms
+      - delayed_off: 30ms
+
+  - platform: gpio
+    name: "Piezo Buzzer Active"
+    id: piezo_buzzer
+    icon: "mdi:bell-ring"
+    pin:
+      number: GPIO13
+      mode:
+        input: true
+    filters:
+      - delayed_off: 400ms
+
+# ==============================================================================
+# 2. DECODED CYCLE STATUS, OPTIONS, FAULTS & PASSIVE I2C BUS TELEMETRY
+# ==============================================================================
+text_sensor:
+  - platform: template
+    name: "Cycle State"
+    id: cycle_state
+    icon: "mdi:washing-machine"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg60_valid)) {
+        return {"Off / Standby"};
+      }
+      bool active = (id(reg60_s1) & 0x10) != 0;
+      bool paused = (id(reg60_s2) == 0x20);
+      if (active && !paused) {
+        if (!id(was_running)) {
+          // Initialize countdown from nominal program duration on transition from Idle -> Running
+          if (id(nominal_program_minutes) > 0) {
+            // Spin & Drain (0x09) drops from 10m preview to 9m immediately on Start
+            if (id(reg62_b9) == 0x09 && id(nominal_program_minutes) == 10) {
+              id(remaining_minutes) = 9;
+            } else {
+              id(remaining_minutes) = id(nominal_program_minutes);
+            }
+          }
+          id(was_running) = true;
+        }
+        // Phase-aware adjustment: on Spin & Drain (0x09) with Spin=0 RPM (0x01),
+        // entering final drain phase S[3]==0x03 skips spin ramp and jumps to 2 min remaining
+        if (id(reg62_b9) == 0x09 && id(reg62_b1) == 0x01 && id(reg60_s3) == 0x03 && id(remaining_minutes) > 2) {
+          id(remaining_minutes) = 2;
+        }
+        return {"Running"};
+      }
+      if (active && paused) {
+        // Freeze remaining_minutes and preserve was_running across Pause
+        return {"Paused"};
+      }
+      id(was_running) = false;
+      // In Idle / Menu, mirror the preview duration of the selected program & options
+      id(remaining_minutes) = id(nominal_program_minutes);
+      return {"Idle / Menu"};
+
+  - platform: template
+    name: "Program"
+    id: selected_program
+    icon: "mdi:dialpad"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg62_valid) && !id(reg60_valid)) return {"None"};
+      uint8_t p = id(reg62_valid) ? id(reg62_b9) : id(reg60_s3);
+      if (p == 0x00 && id(reg60_valid)) {
+        bool active = (id(reg60_s1) & 0x10) != 0;
+        bool paused = (id(reg60_s2) == 0x20);
+        p = (active && !paused) ? id(reg60_s2) : id(reg60_s3);
+      }
+      switch (p) {
+        case 0x01: return {"Mixed"};
+        case 0x02: return {"White"};
+        case 0x03: return {"Cotton"};
+        case 0x04: return {"ECO 40-60"};
+        case 0x06: return {"Sport"};
+        case 0x07: return {"Duvet"};
+        case 0x08: return {"Steam Refresh"};
+        case 0x09: return {"Spin & Drain"};
+        case 0x0A: return {"Rinse & Spin"};
+        case 0x0C: return {"Rapid 30'"};
+        case 0x0D: return {"20°C"};
+        case 0x0E: return {"Wool"};
+        case 0x0F: return {"Delicates"};
+        case 0x10: return {"Synthetics"};
+        default: {
+          char buf[24];
+          snprintf(buf, sizeof(buf), "Program (0x%02X)", p);
+          return {buf};
+        }
+      }
+
+  - platform: template
+    name: "Temperature"
+    id: selected_temperature
+    icon: "mdi:thermometer"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg62_valid)) return {"Unknown"};
+      switch (id(reg62_b0)) {
+        case 0x01: return {"Cold"};
+        case 0x02: return {"20°C"};
+        case 0x03: return {"30°C"};
+        case 0x04: return {"40°C"};
+        case 0x05: return {"60°C"};
+        case 0x06: return {"90°C"};
+        default: {
+          char buf[20];
+          snprintf(buf, sizeof(buf), "0x%02X", id(reg62_b0));
+          return {buf};
+        }
+      }
+
+  - platform: template
+    name: "Spin Speed"
+    id: selected_spin_speed
+    icon: "mdi:fan"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg62_valid)) return {"Unknown"};
+      switch (id(reg62_b1)) {
+        case 0x01: return {"0 RPM (No Spin)"};
+        case 0x03: return {"Rinse Hold"};
+        case 0x04: return {"400 RPM"};
+        case 0x05: return {"600 RPM"};
+        case 0x06: return {"800 RPM"};
+        case 0x07: return {"1000 RPM"};
+        case 0x08: return {"1200 RPM"};
+        default: {
+          char buf[20];
+          snprintf(buf, sizeof(buf), "0x%02X", id(reg62_b1));
+          return {buf};
+        }
+      }
+
+  - platform: template
+    name: "Intensive Rinse"
+    id: intensive_rinse_level
+    icon: "mdi:water-plus"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg62_valid)) return {"Off"};
+      switch (id(reg62_b2)) {
+        case 0x01: return {"Off"};
+        case 0x02: return {"Level 1"};
+        case 0x03: return {"Level 2"};
+        case 0x04: return {"Level 3"};
+        default: return {"Off"};
+      }
+
+  - platform: template
+    name: "Clean+ Soil Level"
+    id: clean_plus_level
+    icon: "mdi:shimmer"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg62_valid)) return {"Off"};
+      switch (id(reg62_b3)) {
+        case 0x01: return {"Off"};
+        case 0x02: return {"Light"};
+        case 0x03: return {"Medium"};
+        case 0x04: return {"Intensive"};
+        default: return {"Off"};
+      }
+
+  - platform: template
+    name: "Washing Phase"
+    id: washing_phase
+    icon: "mdi:progress-clock"
+    update_interval: 500ms
+    lambda: |-
+      if (!id(reg60_valid)) return {"Off"};
+      bool active = (id(reg60_s1) & 0x10) != 0;
+      if (!active) return {"Menu / Ready"};
+      if (id(reg60_s2) == 0x20) return {"Paused"};
+      switch (id(reg60_s3)) {
+        case 0x00: return {"Sensing / Fill"};
+        case 0x01: return {"Washing / Active"};
+        case 0x02: return {"Rinsing"};
+        case 0x03: return {"Spinning / Drain"};
+        default: {
+          char buf[24];
+          snprintf(buf, sizeof(buf), "Phase 0x%02X", id(reg60_s3));
+          return {buf};
+        }
+      }
+
+  - platform: template
+    name: "Fault Code"
+    id: fault_code_text
+    icon: "mdi:alert-circle-outline"
+    update_interval: 1s
+    lambda: |-
+      if (!id(reg60_valid) || id(reg60_s4) == 0x00) {
+        return {"None"};
+      }
+      uint8_t f = id(reg60_s4);
+      uint8_t sub = id(reg60_s5);
+      char buf[48];
+      switch (f) {
+        case 0x01: snprintf(buf, sizeof(buf), "F01 (Sub %02X) - Water Inlet / Relay", sub); break;
+        case 0x03: snprintf(buf, sizeof(buf), "F03 (Sub %02X) - NTC Temp Sensor", sub); break;
+        case 0x05: snprintf(buf, sizeof(buf), "F05 (Sub %02X) - Drain Pump / Filter", sub); break;
+        case 0x06: snprintf(buf, sizeof(buf), "F06 (Sub %02X) - Door Lock / Motor Tach", sub); break;
+        case 0x08: snprintf(buf, sizeof(buf), "F08 (Sub %02X) - Heating Element", sub); break;
+        case 0x09: snprintf(buf, sizeof(buf), "F09 (Sub %02X) - Water Overflow", sub); break;
+        case 0x12: snprintf(buf, sizeof(buf), "F12 (Sub %02X) - UI/ACU Comm Error", sub); break;
+        case 0x18: snprintf(buf, sizeof(buf), "F18 (Sub %02X) - Excess Foam / Suds", sub); break;
+        default:   snprintf(buf, sizeof(buf), "F%02X (Sub %02X) - Call Service", f, sub); break;
+      }
+      return {buf};
+
+  - platform: template
+    name: "Remaining Time Formatted"
+    id: remaining_time_hhmm
+    icon: "mdi:timer-outline"
+    update_interval: 1s
+    lambda: |-
+      int mins = id(remaining_minutes);
+      if (!id(reg60_valid) || mins <= 0) {
+        return {"0:00"};
+      }
+      char buf[16];
+      snprintf(buf, sizeof(buf), "%d:%02d", mins / 60, mins % 60);
+      return {buf};
+
+  - platform: template
+    name: "Decoded Cmd 0x60 State"
+    id: decoded_cmd60_hex
+    icon: "mdi:chip"
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Decoded Cmd 0x62 Config"
+    id: decoded_cmd62_hex
+    icon: "mdi:tune"
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Decoded Aux Cmds (0x20 / 6th Sense)"
+    id: decoded_aux_hex
+    icon: "mdi:clock-Check-outline"
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Last I2C TX Frame (UI -> ACU)"
+    id: last_i2c_tx_frame
+    icon: "mdi:upload-network"
+    entity_category: diagnostic
+
+  - platform: template
+    name: "Last I2C RX Frame (ACU -> UI)"
+    id: last_i2c_rx_frame
+    icon: "mdi:download-network"
+    entity_category: diagnostic
+
+sensor:
+  - platform: template
+    name: "Remaining Time"
+    id: remaining_time_minutes
+    unit_of_measurement: "min"
+    icon: "mdi:timer"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      if (!id(reg60_valid)) return 0;
+      return id(remaining_minutes);
+
+  - platform: template
+    name: "ACU Elapsed Time (Cmd 0x20)"
+    id: acu_elapsed_minutes
+    unit_of_measurement: "min"
+    icon: "mdi:timer-sand"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    update_interval: 1s
+    lambda: |-
+      if (!id(reg60_valid) || !id(reg20_valid)) return 0;
+      return id(reg20_elapsed_min);
+
+  - platform: template
+    name: "Start Delay"
+    id: start_delay_hours
+    unit_of_measurement: "h"
+    icon: "mdi:clock-start"
+    accuracy_decimals: 0
+    update_interval: 1s
+    lambda: |-
+      if (!id(reg62_valid) || id(reg62_b5) <= 0x01) return 0;
+      return id(reg62_b5) - 1;
+
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 60s
+    entity_category: diagnostic
+
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 60s
+    entity_category: diagnostic
+
+# ==============================================================================
+# 3. DRAIN I2C ISR RING BUFFER (Delta-Only Filter + CRC-16/CCITT-FALSE Decoder)
+# ==============================================================================
+interval:
+  - interval: 25ms
+    then:
+      - lambda: |-
+          // CRC-16/CCITT-FALSE (poly=0x1021, init=0xFFFF)
+          auto crc16_ccitt = [](const uint8_t *data, size_t len) -> uint16_t {
+            uint16_t crc = 0xFFFF;
+            for (size_t i = 0; i < len; i++) {
+              crc ^= (static_cast<uint16_t>(data[i]) << 8);
+              for (int b = 0; b < 8; b++) {
+                if (crc & 0x8000)
+                  crc = (crc << 1) ^ 0x1021;
+                else
+                  crc <<= 1;
+              }
+            }
+            return crc;
+          };
+
+          // Nominal Whirlpool WINDY 8kg Program Duration Lookup (in minutes)
+          auto compute_nominal_minutes = [](uint8_t prog, uint8_t temp, uint8_t rinse, uint8_t clean) -> int {
+            int base = 0;
+            switch (prog) {
+              case 0x01: base = 60;  break; // Mixed (1:00 default)
+              case 0x02: base = 160; break; // White (2:40 default)
+              case 0x03: base = 255; break; // Cotton (4:15 verified on display)
+              case 0x04: base = 215; break; // ECO 40-60 (3:35 default)
+              case 0x06: base = 90;  break; // Sport (1:30 default)
+              case 0x07: base = 110; break; // Duvet (1:50 default)
+              case 0x08: base = 20;  break; // Steam Refresh (0:20 default)
+              case 0x09: base = 10;  break; // Spin & Drain (0:10 verified on display)
+              case 0x0A: base = 55;  break; // Rinse & Spin (0:55 default)
+              case 0x0C: base = 30;  break; // Rapid 30' (0:30 default)
+              case 0x0D: base = 110; break; // 20°C (1:50 default)
+              case 0x0E: base = 85;  break; // Wool (1:25 default)
+              case 0x0F: base = 80;  break; // Delicates (1:20 default)
+              case 0x10: base = 175; break; // Synthetics (2:55 default)
+              default:   base = 60;  break;
+            }
+            // Adjust for Intensive Rinse levels (+10..25 min)
+            if (rinse == 0x02) base += 10;
+            else if (rinse == 0x03) base += 18;
+            else if (rinse == 0x04) base += 25;
+            // Adjust for Clean+ Soil Level
+            if (clean == 0x02) base -= 25; // Fast / Light soil
+            else if (clean == 0x04) base += 15; // Intensive soil
+            (void)temp;
+            return base;
+          };
+
+          // Scan decoded byte array for valid A5 EE ... CRC16 frames
+          auto scan_bytes_for_frames = [&](const uint8_t *raw, uint8_t raw_len, uint32_t now_ms) -> bool {
+            if (raw_len < 7) return false;
+            bool found_valid = false;
+            for (uint8_t i = 0; i + 6 < raw_len; i++) {
+              if (raw[i] == 0xA5 && raw[i + 1] == 0xEE) {
+                uint8_t ch   = raw[i + 2];
+                uint8_t cmd  = raw[i + 3];
+                uint8_t plen = raw[i + 4];
+                uint8_t total = 5 + plen + 2;
+                if (i + total <= raw_len) {
+                  uint16_t calc_crc = crc16_ccitt(&raw[i], 5 + plen);
+                  uint16_t rx_crc = (static_cast<uint16_t>(raw[i + 5 + plen]) << 8) | raw[i + 5 + plen + 1];
+                  if (calc_crc == rx_crc) {
+                    found_valid = true;
+                    id(i2c_last_activity_ms) = now_ms;
+                    if (cmd == 0x60 && plen == 0x07) {
+                      id(reg60_valid) = true;
+                      id(reg60_s0) = raw[i + 5];
+                      id(reg60_s1) = raw[i + 6];
+                      id(reg60_s2) = raw[i + 7];
+                      id(reg60_s3) = raw[i + 8];
+                      id(reg60_s4) = raw[i + 9];
+                      id(reg60_s5) = raw[i + 10];
+                      id(reg60_s6) = raw[i + 11];
+                      char hex60[32];
+                      snprintf(hex60, sizeof(hex60), "%02X %02X %02X %02X %02X %02X %02X",
+                               raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8],
+                               raw[i + 9], raw[i + 10], raw[i + 11]);
+                      if (id(decoded_cmd60_hex).state != hex60) {
+                        id(decoded_cmd60_hex).publish_state(hex60);
+                      }
+                    } else if ((cmd == 0x61 || cmd == 0x62) && plen == 0x0B) {
+                      id(reg62_valid) = true;
+                      id(reg62_b0) = raw[i + 5];
+                      id(reg62_b1) = raw[i + 6];
+                      id(reg62_b2) = raw[i + 7];
+                      id(reg62_b3) = raw[i + 8];
+                      id(reg62_b4) = raw[i + 9];
+                      id(reg62_b5) = raw[i + 10];
+                      id(reg62_b6) = raw[i + 11];
+                      id(reg62_b9) = raw[i + 14];
+                      id(nominal_program_minutes) = compute_nominal_minutes(
+                          id(reg62_b9), id(reg62_b0), id(reg62_b2), id(reg62_b3));
+                      if (!id(was_running)) {
+                        id(remaining_minutes) = id(nominal_program_minutes);
+                      }
+                      char hex62[48];
+                      snprintf(hex62, sizeof(hex62), "%02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+                               raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8],
+                               raw[i + 9], raw[i + 10], raw[i + 11], raw[i + 12],
+                               raw[i + 13], raw[i + 14], raw[i + 15]);
+                      if (id(decoded_cmd62_hex).state != hex62) {
+                        id(decoded_cmd62_hex).publish_state(hex62);
+                      }
+                    } else if (cmd == 0x20 && plen == 0x04) {
+                      uint16_t elapsed = (static_cast<uint16_t>(raw[i + 7]) << 8) | raw[i + 8];
+                      id(reg20_valid) = true;
+                      id(reg20_elapsed_min) = elapsed;
+                      if (id(was_running) && id(nominal_program_minutes) > 0) {
+                        int start_mins = (id(reg62_b9) == 0x09 && id(nominal_program_minutes) == 10)
+                                         ? 10 : id(nominal_program_minutes);
+                        int calc_rem = start_mins - static_cast<int>(elapsed);
+                        if (calc_rem >= 1) {
+                          id(remaining_minutes) = calc_rem;
+                        }
+                      }
+                      char hex20[48];
+                      snprintf(hex20, sizeof(hex20), "CMD 0x20: %02X %02X %02X %02X (Elapsed=%um)",
+                               raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8], elapsed);
+                      if (id(decoded_aux_hex).state != hex20) {
+                        id(decoded_aux_hex).publish_state(hex20);
+                      }
+                    } else if (plen > 1 && cmd != 0x60 && cmd != 0x61 && cmd != 0x62) {
+                      char hex_aux[96];
+                      int pos = snprintf(hex_aux, sizeof(hex_aux), "CH%02X CMD%02X L%02X:", ch, cmd, plen);
+                      for (uint8_t k = 0; k < plen && pos < 88; k++) {
+                        pos += snprintf(hex_aux + pos, sizeof(hex_aux) - pos, " %02X", raw[i + 5 + k]);
+                      }
+                      if (id(decoded_aux_hex).state != hex_aux) {
+                        id(decoded_aux_hex).publish_state(hex_aux);
+                      }
+                    }
+                    i += (total - 1);
+                  }
+                }
+              }
+            }
+            return found_valid;
+          };
+
+          // Decode 9-bit I2C tokens with automatic 1-bit clock-stretch slip recovery
+          // (recovers frames where ACU SCL clock-stretching caused the ISR to miss the
+          //  first 0-bit of 0x5A, shifting 5A A5 EE -> B4 4A DC)
+          auto decode_whirlpool_tokens = [&](const uint16_t *toks, uint8_t tok_len, uint32_t now_ms) {
+            if (tok_len < 7) return;
+            uint8_t normal_bytes[96];
+            for (uint8_t k = 0; k < tok_len; k++) {
+              normal_bytes[k] = (toks[k] >> 1) & 0xFF;
+            }
+            if (scan_bytes_for_frames(normal_bytes, tok_len, now_ms)) {
+              return;
+            }
+            // Fallback: prepend the 1 missed leading 0-bit and re-slice the 9-bit I2C stream
+            uint8_t shifted_bytes[96];
+            uint8_t shifted_len = 0;
+            uint8_t curr_byte = 0;
+            uint8_t bit_pos = 1;  // bit 0 was prepended as '0'
+            for (uint8_t k = 0; k < tok_len && shifted_len < 96; k++) {
+              uint16_t t = toks[k];
+              for (int b = 8; b >= 0; b--) {
+                uint8_t bit = (t >> b) & 1;
+                if (bit_pos < 8) {
+                  curr_byte = (curr_byte << 1) | bit;
+                  bit_pos++;
+                } else {
+                  shifted_bytes[shifted_len++] = curr_byte;
+                  curr_byte = 0;
+                  bit_pos = 0;
+                }
+              }
+            }
+            if (shifted_len >= 7) {
+              scan_bytes_for_frames(shifted_bytes, shifted_len, now_ms);
+            }
+          };
+
+          char buf[16];
+          uint32_t now = millis();
+
+          // Clear decoded state if no valid A5 EE packet received for > 6 seconds (Off / Standby)
+          if (id(i2c_last_activity_ms) == 0 || (now - id(i2c_last_activity_ms)) >= 6000) {
+            id(reg60_valid) = false;
+            id(reg62_valid) = false;
+            id(reg20_valid) = false;
+            id(reg20_elapsed_min) = 0;
+            id(was_running) = false;
+            id(remaining_minutes) = 0;
+            id(nominal_program_minutes) = 0;
+            id(key_lock_active) = false;
+          }
+
+          while (id(i2c_ring_tail) != id(i2c_ring_head)) {
+            uint16_t tok = id(i2c_ring_buf)[id(i2c_ring_tail)];
+            id(i2c_ring_tail) = (id(i2c_ring_tail) + 1) & 0x7F;
+
+            if (tok == 0xFF01) {
+              // START or REPEATED START
+              if (!id(i2c_frame_accum).empty() && id(i2c_byte_count) > 0) {
+                id(i2c_frame_accum) += " [Sr] ";
+              } else {
+                id(i2c_frame_accum) = "[S] ";
+                id(i2c_byte_count) = 0;
+                id(i2c_raw_len) = 0;
+                id(i2c_frame_nacked) = false;
+                id(i2c_frame_is_read) = false;
+              }
+            } else if (tok == 0xFF02) {
+              // STOP condition -> Decode CRC-16 validated packets (with 1-bit slip recovery)
+              if (id(i2c_raw_len) >= 7) {
+                decode_whirlpool_tokens(id(i2c_raw_tokens), id(i2c_raw_len), now);
+              }
+              if (id(i2c_byte_count) >= 2 && !id(i2c_frame_nacked)) {
+                id(i2c_frame_accum) += "[P]";
+                if (id(i2c_frame_is_read)) {
+                  if (id(i2c_frame_accum) != id(i2c_prev_rx_frame) || (now - id(i2c_last_rx_log_ms)) >= 10000) {
+                    ESP_LOGI("i2c_rx", "%s", id(i2c_frame_accum).c_str());
+                    id(last_i2c_rx_frame).publish_state(id(i2c_frame_accum));
+                    id(i2c_prev_rx_frame) = id(i2c_frame_accum);
+                    id(i2c_last_rx_log_ms) = now;
+                  }
+                } else {
+                  if (id(i2c_frame_accum) != id(i2c_prev_tx_frame) || (now - id(i2c_last_tx_log_ms)) >= 10000) {
+                    ESP_LOGI("i2c_tx", "%s", id(i2c_frame_accum).c_str());
+                    id(last_i2c_tx_frame).publish_state(id(i2c_frame_accum));
+                    id(i2c_prev_tx_frame) = id(i2c_frame_accum);
+                    id(i2c_last_tx_log_ms) = now;
+                  }
+                }
+              }
+              id(i2c_frame_accum).clear();
+              id(i2c_byte_count) = 0;
+              id(i2c_raw_len) = 0;
+              id(i2c_frame_nacked) = false;
+            } else {
+              uint8_t byte_val = (tok >> 1) & 0xFF;
+              bool nack = tok & 0x01;
+              bool is_start_addr = (id(i2c_frame_accum) == "[S] ");
+              bool is_sr_marker  = (id(i2c_frame_accum).size() >= 5 &&
+                                    id(i2c_frame_accum).substr(id(i2c_frame_accum).size() - 5) == "[Sr] ");
+              bool is_true_addr = is_start_addr || (is_sr_marker && (byte_val == 0x90 || byte_val == 0x91));
+
+              if (is_true_addr) {
+                uint8_t addr7 = byte_val >> 1;
+                bool rw_read = (byte_val & 0x01) != 0;
+                if (nack) {
+                  id(i2c_frame_nacked) = true;
+                }
+                id(i2c_frame_is_read) = rw_read;
+                snprintf(buf, sizeof(buf), "0x%02X(%c)%c ", addr7, rw_read ? 'R' : 'W', nack ? '!' : '+');
+              } else {
+                if (id(i2c_raw_len) < 96) {
+                  id(i2c_raw_tokens)[id(i2c_raw_len)++] = tok;
+                }
+                snprintf(buf, sizeof(buf), "%02X%c ", byte_val, nack ? '!' : '+');
+              }
+              id(i2c_byte_count)++;
+              if (id(i2c_frame_accum).size() < 220) {
+                id(i2c_frame_accum) += buf;
+              }
+            }
+          }
+
+  # 1-minute local countdown tick between ACU Command 0x20 sync updates while Running
+  - interval: 60s
+    then:
+      - lambda: |-
+          if (id(reg60_valid)) {
+            bool running = ((id(reg60_s1) & 0x10) != 0) && (id(reg60_s2) != 0x20);
+            if (running && id(remaining_minutes) > 1) {
+              id(remaining_minutes) -= 1;
+            }
+          }
+
+# ==============================================================================
+# 4. INTERNAL OPEN-DRAIN & TRANSISTOR OUTPUTS
+# ==============================================================================
+output:
+  - platform: gpio
+    id: out_pwr_trig
+    pin:
+      number: GPIO16
+      mode:
+        output: true
+
+  - platform: gpio
+    id: out_start_pause
+    pin:
+      number: GPIO32
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+
+  - platform: gpio
+    id: out_freshcare
+    pin:
+      number: GPIO33
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+
+  - platform: gpio
+    id: out_clean_lock
+    pin:
+      number: GPIO25
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+
+  - platform: gpio
+    id: out_temp
+    pin:
+      number: GPIO26
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+
+  - platform: gpio
+    id: out_spin
+    pin:
+      number: GPIO27
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+
+  - platform: gpio
+    id: out_rinse
+    pin:
+      number: GPIO14
+      allow_other_uses: true
+      mode:
+        input: true
+        output: true
+        open_drain: true
+      inverted: true
+
+# ==============================================================================
+# 5. HOME ASSISTANT MOMENTARY CONTROL BUTTONS (With Overlap Interlock)
+# ==============================================================================
+button:
+  - platform: template
+    name: "Power Toggle"
+    icon: "mdi:power"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_pwr_trig
+            - delay: 300ms
+            - output.turn_off: out_pwr_trig
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Start / Pause"
+    icon: "mdi:play-pause"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_start_pause
+            - delay: 250ms
+            - output.turn_off: out_start_pause
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "FreshCare+"
+    icon: "mdi:weather-windy"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_freshcare
+            - delay: 250ms
+            - output.turn_off: out_freshcare
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Clean+ (Soil Level)"
+    icon: "mdi:shimmer"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_clean_lock
+            - delay: 250ms
+            - output.turn_off: out_clean_lock
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Child Lock Toggle (3s Hold)"
+    icon: "mdi:lock"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_clean_lock
+            - delay: 3200ms
+            - output.turn_off: out_clean_lock
+            - lambda: |-
+                id(key_lock_active) = !id(key_lock_active);
+                id(button_busy) = false;
+
+  - platform: template
+    name: "Temperature"
+    icon: "mdi:thermometer"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_temp
+            - delay: 250ms
+            - output.turn_off: out_temp
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Spin Speed"
+    icon: "mdi:fan"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_spin
+            - delay: 250ms
+            - output.turn_off: out_spin
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Intensive Rinse"
+    icon: "mdi:water-plus"
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_rinse
+            - delay: 250ms
+            - output.turn_off: out_rinse
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Bench Test: Chirp Buzzer"
+    icon: "mdi:volume-high"
+    entity_category: diagnostic
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: |-
+                id(button_busy) = true;
+                // Temporarily drive GPIO13 with a 2.7 kHz square wave for 250ms (safe via 150R + 1k base resistors)
+                gpio_set_direction(GPIO_NUM_13, GPIO_MODE_OUTPUT);
+                for (int i = 0; i < 675; i++) {
+                  gpio_set_level(GPIO_NUM_13, 1);
+                  esp_rom_delay_us(185);
+                  gpio_set_level(GPIO_NUM_13, 0);
+                  esp_rom_delay_us(185);
+                }
+                // Restore GPIO13 back to pure High-Z input mode
+                gpio_set_direction(GPIO_NUM_13, GPIO_MODE_INPUT);
+                id(button_busy) = false;
+
+  - platform: restart
+    name: "Restart Controller"
+    entity_category: config
