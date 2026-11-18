@@ -40,7 +40,7 @@ Polled continuously during operation and menu navigation.
 | **`S[0]`** | Base Mode | `0x85` | Machine active / powered ON status flag. |
 | **`S[1]`** | State Flags | `Bit 3 (0x08)`  `Bit 4 (0x10)`  `Bit 7 (0x80)` | • **Door Closed:** `1` \= Closed, `0` \= Open • **Cycle Running / Active:** `1` \= Running, `0` \= Idle/Menu • **Paused / Door Locked:** `1` \= Paused / Locked |
 | **`S[2]`** | Initial Runtime / Pause | `0x00`  `0x09`  `0x20` | • `0x00` \= Idle / Menu • Initial nominal runtime minutes when Start is pressed (e.g., `0x09` \= 9 min for Spin & Drain) • `0x20` \= Paused state indicator |
-| **`S[3]`** | Sub-Cycle Phase | `0x00`  `0x01`  `0x02`  `0x03` | • `0x00` \= Sensing / Fill • `0x01` \= Washing / Active • `0x02` \= Rinsing • `0x03` \= Spinning / Final Drain phase |
+| **`S[3]`** | Sub-Cycle Phase | `0x00`  `0x01`  `0x02`  `0x03` | Current firmware labels while running: `0x00` \= Sensing / Fill, `0x01` \= Washing / Active, `0x02` \= Rinsing, `0x03` \= Spinning / Drain. Exact stage meanings are open (section 4). |
 | **`S[4]`** | Fault Code | `0x00`  `0x01`  `0x03`  `0x05`  `0x06`  `0x08`  `0x09`  `0x12`  `0x18` | • `0x00` \= No Fault (None) • `F01` \= Water Inlet / Relay • `F03` \= NTC Temp Sensor • `F05` \= Drain Pump / Water Filter Clogged • `F06` \= Door Lock / Motor Tach • `F08` \= Heating Element • `F09` \= Water Overflow • `F12` \= UI/ACU Communication Error • `F18` \= Excess Foam / Suds |
 | **`S[5]`** | Fault Sub-Code | `0x00` onwards | Detailed diagnostic sub-code associated with `S[4]`. |
 | **`S[6]`** | Sync / Frame Counter | Increments / Varies | Internal protocol framing sync counter. |
@@ -230,3 +230,11 @@ While the core telemetry, state flags, program mapping, and option registers are
    * *Status:* Options such as prewash, temperature profiles, and child lock have been tested on specific programs, but their exact individual bit flags inside `0x62` bytes `B[7]` and `B[8]` are not fully isolated across all 14 programs.  
 3. **Advanced ACU Diagnostic Sub-Codes:**  
    * *Status:* Major error codes (`F01`–`F18`) are fully decoded, but minor manufacturer diagnostic sub-codes in `S[5]` for rare internal hardware faults (e.g., specific inverter driver overcurrent thresholds) lack a complete official documentation cross-reference.
+4. **Wash phase meanings and cycle completion**
+   * *Status:* Running captures contain `0x60 S[3]` codes `0x00` through `0x03`.
+     The exact boundaries and meanings remain provisional. `0x02` appeared
+     briefly during Spin & Drain, and `0x03` followed with spin set to 0 RPM.
+     Separate drain, spin, and cycle-complete indications remain unverified.
+   * *Resolution path:* Record a full wash from start through completion. Align
+     CRC-valid status frames with the panel indicators and observed fill,
+     wash, rinse, drain, and spin transitions.
