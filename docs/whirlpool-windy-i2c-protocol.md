@@ -53,8 +53,8 @@ Exchanged whenever options, temperatures, spin speeds, or rotary programs are ad
 
 | Byte Index | Parameter | Decoded Values & Mappings |
 | :---- | :---- | :---- |
-| **`B[0]`** | **Water Temperature** | `0x01` \= Cold (`--°C`),  `0x02` \= `20°C`, `0x03` \= `30°C`, `0x04` \= `40°C`,  `0x05` \= `60°C`,  `0x06` \= `90°C` |
-| **`B[1]`** | **Spin Speed** | `0x01` \= `0 RPM (No Spin)`, `0x03` \= `Rinse Hold`, `0x04` \= `400 RPM`, `0x05` \= `600 RPM`, `0x06` \= `800 RPM`, `0x07` \= `1000 RPM`, `0x08` \= `1200 RPM` |
+| **`B[0]`** | **Water Temperature** | `0x01` \= Cold (panel `--`), `0x02` \= `20°C`, `0x03` \= `30°C`, `0x04` \= `40°C`, `0x05` \= `50°C`, `0x06` \= `60°C`, `0x07` \= `70°C`, `0x08` \= `90°C` |
+| **`B[1]`** | **Spin Speed** | `0x01` \= `0 RPM (No Spin)`, `0x02` \= `400 RPM`, `0x03` \= `500 RPM`, `0x04` \= `600 RPM`, `0x05` \= `700 RPM`, `0x06` \= `800 RPM`, `0x07` \= `1000 RPM`, `0x08` \= `1200 RPM` |
 | **`B[2]`** | **Intensive Rinse** | `0x01` \= Off, `0x02` \= Level 1, `0x03` \= Level 2, `0x04` \= Level 3 |
 | **`B[3]`** | **Clean+ (Soil Level)** | `0x01` \= Off, `0x02` \= Light, `0x03` \= Medium, `0x04` \= Intensive |
 | **`B[4]`** | **FreshCare+** | `0x01` \= Off, `0x02` \= ON |
@@ -66,10 +66,132 @@ Exchanged whenever options, temperatures, spin speeds, or rotary programs are ad
 
 ---
 
+#### Temperature decoding evidence and validation
+
+The local capture `logs/washing-machine-logs_temperature_sweep.txt` contains
+14 CRC-valid configuration frames for Synthetics (`B[9] = 0x10`). Their temperature
+sequence is `0x04 -> 0x03 -> 0x02 -> 0x01 -> 0x06 -> 0x05 -> 0x04`. The operator
+observed `40 -> 30 -> 20 -> -- -> 60 -> 50 -> 40` on the panel. These observations
+establish `B[0]` values `0x01` through `0x06`. The Cold selection also appears in a valid
+`0x61` frame. Both `0x61` and `0x62` configuration frames update this register.
+
+The earlier decoder omitted 50°C and incorrectly assigned 60°C to `0x05` and
+90°C to `0x06`. The corrected firmware decodes the received temperature byte
+directly. Packet excerpts and the extracted C++ temperature lambda are covered
+by regression tests, including arbitrary code order and invalid/unknown values.
+
+The operator has since validated the temperature sweep on the updated firmware,
+including `0x07 = 70°C` and `0x08 = 90°C`. These assignments are now recorded as
+operator-confirmed. Archived packet fixtures cover the original Synthetics
+sweep, and byte-input regressions also exercise the two high-temperature codes.
+Other unrecognized codes are shown in hexadecimal. For future regression runs,
+record the selected program ID, raw temperature code, visible value, and ESPHome
+value for every available setting.
+
+#### Nominal program durations
+
+The firmware's local base-duration table uses these operator-supplied preview
+times. The duration calculator applies rinse and Clean+ adjustments to the base
+value. Tests execute the actual C++ calculator with both options off and check
+all 14 entries.
+
+| Program | I2C program ID `B[9]` | Base duration | Minutes |
+|---|---|---|---|
+| Mixed | `0x01` | 1:00 | 60 |
+| White | `0x02` | 2:35 | 155 |
+| Cotton | `0x03` | 4:15 | 255 |
+| ECO 40-60 | `0x04` | 3:50 | 230 |
+| Sport | `0x06` | 1:35 | 95 |
+| Duvet | `0x07` | 1:30 | 90 |
+| Steam Refresh | `0x08` | 0:20 | 20 |
+| Spin & Drain | `0x09` | 0:10 | 10 |
+| Rinse & Spin | `0x0A` | 0:55 | 55 |
+| Rapid 30' | `0x0C` | 0:30 | 30 |
+| 20°C | `0x0D` | 1:50 | 110 |
+| Wool | `0x0E` | 1:25 | 85 |
+| Delicates | `0x0F` | 1:10 | 70 |
+| Synthetics | `0x10` | 2:55 | 175 |
+
+##### Synthetics preview by temperature
+
+The panel readings paired with `logs/washing-machine-logs_temperature_sweep_time.txt`
+establish the following estimates for Synthetics (`B[9] = 0x10`) at 1200 RPM
+with rinse, Clean+, FreshCare+, and delay off. Returning to 40°C reproduced `2:55`.
+
+| Temperature | I2C temperature code `B[0]` | Panel preview | Difference from 40°C |
+|---|---|---|---|
+| Cold | `0x01` | 2:40 | −15 min |
+| 20°C | `0x02` | 2:45 | −10 min |
+| 30°C | `0x03` | 2:50 | −5 min |
+| 40°C | `0x04` | 2:55 | 0 min |
+| 50°C | `0x05` | 3:00 | +5 min |
+| 60°C | `0x06` | 3:10 | +15 min |
+
+Across 44 CRC-valid configuration responses, only `B[0]` varies. All 31
+recovered status responses are identical. The trace contains no recovered
+auxiliary command frames. The pre-update ESPHome estimate stays at `2:55`
+throughout the sweep.
+
+The firmware selects the measured base estimate using the received program
+and temperature codes. Synthetics uses `2:55` for temperatures outside the
+measured range. Existing option adjustments apply on top of the base estimate.
+Their accuracy in combination with temperature changes, and the accuracy of
+the countdown during a running cycle, need separate panel validation.
+
+#### Spin decoding evidence and validation
+
+The Synthetics panel sweep in the local capture
+`logs/washing-machine-logs_spin_sweep.txt` contains 23 CRC-valid configuration
+responses. Combined with the operator's panel observations, these establish the
+`B[1]` enumeration above, including 700, 600, 500, and 400 RPM. The earlier
+interpretations of `0x02` through `0x05` were incorrect. The original Git revision
+already contained those assignments, with no independent panel evidence for them.
+
+The decoder reads `B[1]` from CRC-valid `0x61` or `0x62` frames whose payload
+length is `0x0B`. A one-byte poll request does not supply a selected speed.
+Normal and one-bit-recovered byte streams are both scanned because a valid poll
+can precede a shifted response in the same transaction. Unknown speed codes are
+reported in hexadecimal. `0x03` is verified as 500 RPM on Synthetics. Evidence
+for a separate Rinse Hold representation remains open.
+
+The operator has confirmed that the corrected spin readings match the panel on
+every program. This matrix records that reported completion. Archived packet
+excerpts cover the original Synthetics sweep. Program IDs below remain the
+current firmware interpretations.
+
+| Program | I2C program ID `B[9]` | Panel/ESPHome sweep | Evidence provenance |
+|---|---|---|---|
+| Mixed | `0x01` | Passed | Operator report |
+| White | `0x02` | Passed | Operator report |
+| Cotton | `0x03` | Passed | Operator report |
+| ECO 40-60 | `0x04` | Passed | Operator report |
+| Sport | `0x06` | Passed | Operator report |
+| Duvet | `0x07` | Passed | Operator report |
+| Steam Refresh | `0x08` | Passed | Operator report |
+| Spin & Drain | `0x09` | Passed | Operator report |
+| Rinse & Spin | `0x0A` | Passed | Operator report |
+| Rapid 30' | `0x0C` | Passed | Operator report |
+| 20°C | `0x0D` | Passed | Operator report |
+| Wool | `0x0E` | Passed | Operator report |
+| Delicates | `0x0F` | Passed | Operator report |
+| Synthetics | `0x10` | Passed | Operator report and initial packet fixtures |
+
+For future regression runs, record each program's initial displayed spin, sweep every
+available setting back to the initial setting, and repeat once. Record a baseline
+for fixed-speed and spin-unavailable programs. Retain the actual program ID,
+panel value, CRC-valid frame, speed byte, ESPHome value, image or observation
+reference, and match/mismatch verdict for every setting. Keep detailed captures
+under ignored `tmp/sessions/` and summarize coverage in this matrix.
+
+Any unexplained mismatch keeps cross-program verification pending. If one code
+repeatedly corresponds to different displayed speeds, capture the program and
+variant fields before introducing context-dependent decoding. Only meanings
+supported by panel and packet evidence should be added.
+
 ### C. Command `0x20` (ACU Elapsed / Sub-Cycle Timer Frame)
 
 * **Format:** `A5 EE 01 20 04 9E 2F [HI] [LO] [CRC_HI] [CRC_LO]`  
-* **Meaning:** Carries the Main ACU's authoritative elapsed cycle minutes (`(HI << 8) | LO`) during an active run. Used in firmware to synchronize remaining time calculations against 6th-Sense adaptations.
+* **Current interpretation:** The firmware treats `(HI << 8) | LO` as elapsed cycle minutes and uses it to adjust its local countdown. Recovered examples include `9E 2F 00 00` and `9E 2F 00 04`. Synchronized panel observations are needed to verify the timer semantics and its relationship to adaptive remaining time.
 
 ---
 
@@ -78,8 +200,29 @@ Exchanged whenever options, temperatures, spin speeds, or rotary programs are ad
 While the core telemetry, state flags, program mapping, and option registers are fully operational, the following items remain unmapped or open for future exploration:
 
 1. **Exact 7-Segment Digit / `HH:MM` Stream:**  
-   * *Status:* The UI microcontroller (`MCF51AG96`) calculates and renders the exact `HH:MM` remaining time digits locally on the 7-segment LED display rather than broadcasting raw remaining minutes over I²C.  
-   * *Resolution Path:* Currently solved in ESPHouse via nominal program duration tables combined with 1-minute countdown ticks and `Command 0x20` elapsed-time synchronization. A physical hardware tap on the display driver IC (`CLK`/`DIO` serial lines) would be required if exact dynamic 6th-Sense display digit mirroring is desired.  
+   * *Status:* A direct preview-duration or remaining-time field has not been
+     established. In `washing-machine-logs_temperature_sweep.txt`, the 14 recovered
+     configuration payloads vary only in `B[0]`, while all 25 recovered `0x60`
+     status responses are identical. Configuration byte `B[6]` stays `0x11`.
+     The paired Synthetics sweep above confirms that panel preview duration
+     varies with temperature even when the other recovered fields stay fixed.
+     The firmware now uses the observed previews as its Synthetics baseline.
+     Where the panel calculates its preview and whether other bus traffic
+     contributes to it still require verification.
+   * *Resolution Path:* For each available program/temperature setting, pair an
+     image of the selected temperature with an image of the settled duration
+     after the menu closes. Record absolute displayed minutes, program ID,
+     temperature code, spin, option states, and CRC-valid packets. Hold spin and
+     options fixed within each program's sweep, record any automatic setting
+     changes, and repeat the initial setting as a consistency check. Capture
+     startup through the settled preview as well. Older startup `0x49` messages
+     declare a 40-byte payload but are incomplete in the raw logs, and the current
+     raw text accumulation limit is 220 characters. The firmware marks clipped
+     records with `[truncated]` before `[P]` and tracks repeated starts
+     independently of that text limit. Obtain complete startup
+     messages before drawing conclusions about the full bus contents. Use the
+     paired observations to test candidate timing fields or calibrate a
+     program/temperature-based preview model.
 2. **Additional Option Button Bitmasks:**  
    * *Status:* Options such as prewash, temperature profiles, and child lock have been tested on specific programs, but their exact individual bit flags inside `0x62` bytes `B[7]` and `B[8]` are not fully isolated across all 14 programs.  
 3. **Advanced ACU Diagnostic Sub-Codes:**  

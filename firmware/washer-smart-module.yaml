@@ -140,9 +140,17 @@ globals:
     restore_value: no
     initial_value: '""'
   - id: i2c_byte_count
-    type: uint8_t
+    type: uint16_t
     restore_value: no
     initial_value: '0'
+  - id: i2c_after_restart
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: i2c_log_truncated
+    type: bool
+    restore_value: no
+    initial_value: 'false'
   - id: i2c_frame_nacked
     type: bool
     restore_value: no
@@ -607,8 +615,10 @@ text_sensor:
         case 0x02: return {"20°C"};
         case 0x03: return {"30°C"};
         case 0x04: return {"40°C"};
-        case 0x05: return {"60°C"};
-        case 0x06: return {"90°C"};
+        case 0x05: return {"50°C"};
+        case 0x06: return {"60°C"};
+        case 0x07: return {"70°C"};
+        case 0x08: return {"90°C"};
         default: {
           char buf[20];
           snprintf(buf, sizeof(buf), "0x%02X", id(reg62_b0));
@@ -624,10 +634,11 @@ text_sensor:
     lambda: |-
       if (!id(reg62_valid)) return {"Unknown"};
       switch (id(reg62_b1)) {
-        case 0x01: return {"0 RPM (No Spin)"};
-        case 0x03: return {"Rinse Hold"};
-        case 0x04: return {"400 RPM"};
-        case 0x05: return {"600 RPM"};
+        case 0x01: return {"0 RPM"};
+        case 0x02: return {"400 RPM"};
+        case 0x03: return {"500 RPM"};
+        case 0x04: return {"600 RPM"};
+        case 0x05: return {"700 RPM"};
         case 0x06: return {"800 RPM"};
         case 0x07: return {"1000 RPM"};
         case 0x08: return {"1200 RPM"};
@@ -831,19 +842,23 @@ interval:
             int base = 0;
             switch (prog) {
               case 0x01: base = 60;  break; // Mixed (1:00 default)
-              case 0x02: base = 160; break; // White (2:40 default)
+              case 0x02: base = 155; break; // White (2:35 default)
               case 0x03: base = 255; break; // Cotton (4:15 verified on display)
-              case 0x04: base = 215; break; // ECO 40-60 (3:35 default)
-              case 0x06: base = 90;  break; // Sport (1:30 default)
-              case 0x07: base = 110; break; // Duvet (1:50 default)
+              case 0x04: base = 230; break; // ECO 40-60 (3:50 default)
+              case 0x06: base = 95;  break; // Sport (1:35 default)
+              case 0x07: base = 90;  break; // Duvet (1:30 default)
               case 0x08: base = 20;  break; // Steam Refresh (0:20 default)
               case 0x09: base = 10;  break; // Spin & Drain (0:10 verified on display)
               case 0x0A: base = 55;  break; // Rinse & Spin (0:55 default)
               case 0x0C: base = 30;  break; // Rapid 30' (0:30 default)
               case 0x0D: base = 110; break; // 20°C (1:50 default)
               case 0x0E: base = 85;  break; // Wool (1:25 default)
-              case 0x0F: base = 80;  break; // Delicates (1:20 default)
-              case 0x10: base = 175; break; // Synthetics (2:55 default)
+              case 0x0F: base = 70;  break; // Delicates (1:10 default)
+              case 0x10: { // Synthetics panel previews for temperature codes 0x01 to 0x06
+                constexpr int preview_minutes[] = {160, 165, 170, 175, 180, 190};
+                base = (temp >= 0x01 && temp <= 0x06) ? preview_minutes[temp - 0x01] : 175;
+                break;
+              }
               default:   base = 60;  break;
             }
             // Adjust for Intensive Rinse levels (+10..25 min)
@@ -853,7 +868,6 @@ interval:
             // Adjust for Clean+ Soil Level
             if (clean == 0x02) base -= 25; // Fast / Light soil
             else if (clean == 0x04) base += 15; // Intensive soil
-            (void)temp;
             return base;
           };
 
@@ -866,7 +880,7 @@ interval:
                 uint8_t ch   = raw[i + 2];
                 uint8_t cmd  = raw[i + 3];
                 uint8_t plen = raw[i + 4];
-                uint8_t total = 5 + plen + 2;
+                uint16_t total = 5 + plen + 2;
                 if (i + total <= raw_len) {
                   uint16_t calc_crc = crc16_ccitt(&raw[i], 5 + plen);
                   uint16_t rx_crc = (static_cast<uint16_t>(raw[i + 5 + plen]) << 8) | raw[i + 5 + plen + 1];
@@ -957,10 +971,9 @@ interval:
             for (uint8_t k = 0; k < tok_len; k++) {
               normal_bytes[k] = (toks[k] >> 1) & 0xFF;
             }
-            if (scan_bytes_for_frames(normal_bytes, tok_len, now_ms)) {
-              return;
-            }
-            // Fallback: prepend the 1 missed leading 0-bit and re-slice the 9-bit I2C stream
+            scan_bytes_for_frames(normal_bytes, tok_len, now_ms);
+            // A valid normal poll can precede a shifted reply in the same transaction.
+            // Prepend the 1 missed leading 0-bit and re-slice the 9-bit I2C stream.
             uint8_t shifted_bytes[96];
             uint8_t shifted_len = 0;
             uint8_t curr_byte = 0;
@@ -999,6 +1012,15 @@ interval:
             id(key_lock_active) = false;
           }
 
+          auto append_i2c_log = [&](const char *fragment) {
+            if (id(i2c_log_truncated)) return;
+            if (id(i2c_frame_accum).size() + std::char_traits<char>::length(fragment) > 220) {
+              id(i2c_log_truncated) = true;
+              return;
+            }
+            id(i2c_frame_accum) += fragment;
+          };
+
           while (id(i2c_ring_tail) != id(i2c_ring_head)) {
             uint16_t tok = id(i2c_ring_buf)[id(i2c_ring_tail)];
             id(i2c_ring_tail) = (id(i2c_ring_tail) + 1) & 0x7F;
@@ -1006,10 +1028,13 @@ interval:
             if (tok == 0xFF01) {
               // START or REPEATED START
               if (!id(i2c_frame_accum).empty() && id(i2c_byte_count) > 0) {
-                id(i2c_frame_accum) += " [Sr] ";
+                id(i2c_after_restart) = true;
+                append_i2c_log(" [Sr] ");
               } else {
                 id(i2c_frame_accum) = "[S] ";
                 id(i2c_byte_count) = 0;
+                id(i2c_after_restart) = false;
+                id(i2c_log_truncated) = false;
                 id(i2c_raw_len) = 0;
                 id(i2c_frame_nacked) = false;
                 id(i2c_frame_is_read) = false;
@@ -1020,6 +1045,9 @@ interval:
                 decode_whirlpool_tokens(id(i2c_raw_tokens), id(i2c_raw_len), now);
               }
               if (id(i2c_byte_count) >= 2 && !id(i2c_frame_nacked)) {
+                if (id(i2c_log_truncated)) {
+                  id(i2c_frame_accum) += " [truncated] ";
+                }
                 id(i2c_frame_accum) += "[P]";
                 if (id(i2c_frame_is_read)) {
                   if (id(i2c_frame_accum) != id(i2c_prev_rx_frame) || (now - id(i2c_last_rx_log_ms)) >= 10000) {
@@ -1039,15 +1067,16 @@ interval:
               }
               id(i2c_frame_accum).clear();
               id(i2c_byte_count) = 0;
+              id(i2c_after_restart) = false;
+              id(i2c_log_truncated) = false;
               id(i2c_raw_len) = 0;
               id(i2c_frame_nacked) = false;
             } else {
               uint8_t byte_val = (tok >> 1) & 0xFF;
               bool nack = tok & 0x01;
-              bool is_start_addr = (id(i2c_frame_accum) == "[S] ");
-              bool is_sr_marker  = (id(i2c_frame_accum).size() >= 5 &&
-                                    id(i2c_frame_accum).substr(id(i2c_frame_accum).size() - 5) == "[Sr] ");
-              bool is_true_addr = is_start_addr || (is_sr_marker && (byte_val == 0x90 || byte_val == 0x91));
+              bool is_start_addr = id(i2c_byte_count) == 0 && !id(i2c_frame_accum).empty();
+              bool is_true_addr = is_start_addr || (id(i2c_after_restart) && (byte_val == 0x90 || byte_val == 0x91));
+              id(i2c_after_restart) = false;
 
               if (is_true_addr) {
                 uint8_t addr7 = byte_val >> 1;
@@ -1064,9 +1093,7 @@ interval:
                 snprintf(buf, sizeof(buf), "%02X%c ", byte_val, nack ? '!' : '+');
               }
               id(i2c_byte_count)++;
-              if (id(i2c_frame_accum).size() < 220) {
-                id(i2c_frame_accum) += buf;
-              }
+              append_i2c_log(buf);
             }
           }
 
