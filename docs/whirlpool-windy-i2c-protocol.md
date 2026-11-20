@@ -64,7 +64,7 @@ Exchanged whenever options, temperatures, spin speeds, or rotary programs are ad
 | **`B[5]`** | **Start Delay** | `0x01` \= Off, Value `> 0x01` \= Active Delay hours (`Value - 1`) |
 | **`B[6]`** | **Sub-Program Variant** | Program variant ID (shifts when options modify cycle profile) |
 | **`B[7..8]`** | **Reserved Flags** | Typically `0x01 0x01` |
-| **`B[9]`** | **Primary Program ID** | `0x01` \= Mixed, `0x02` \= White, `0x03` \= Cotton, `0x04` \= ECO 40-60, `0x06` \= Sport, `0x07` \= Duvet, `0x08` \= Steam Refresh, `0x09` \= Spin & Drain, `0x0A` \= Rinse & Spin, `0x0C` \= Rapid 30', `0x0D` \= 20°C, `0x0E` \= Wool, `0x0F` \= Delicates, `0x10` \= Synthetics |
+| **`B[9]`** | **Primary Program ID** | `0x01` \= Mixed, `0x02` \= White, `0x03` \= Cotton, `0x04` \= ECO 40-60, `0x06` \= Sport, `0x07` \= Duvet, `0x08` \= Steam Refresh, `0x09` \= Spin & Drain, `0x0A` \= Rinse & Spin, `0x0B` \= Rapid 30', `0x0C` \= 20°C, `0x0E` \= Wool, `0x0F` \= Delicates, `0x10` \= Synthetics |
 | **`B[10]`** | **UI Mode / Status** | `0x01` \= Booting, `0x02` \= Active Menu / Ready |
 
 ---
@@ -109,8 +109,8 @@ all 14 entries.
 | Steam Refresh | `0x08` | 0:20 | 20 |
 | Spin & Drain | `0x09` | 0:10 | 10 |
 | Rinse & Spin | `0x0A` | 0:55 | 55 |
-| Rapid 30' | `0x0C` | 0:30 | 30 |
-| 20°C | `0x0D` | 1:50 | 110 |
+| Rapid 30' | `0x0B` | 0:30 | 30 |
+| 20°C | `0x0C` | 1:50 | 110 |
 | Wool | `0x0E` | 1:25 | 85 |
 | Delicates | `0x0F` | 1:10 | 70 |
 | Synthetics | `0x10` | 2:55 | 175 |
@@ -173,8 +173,8 @@ current firmware interpretations.
 | Steam Refresh | `0x08` | Passed | Operator report |
 | Spin & Drain | `0x09` | Passed | Operator report |
 | Rinse & Spin | `0x0A` | Passed | Operator report |
-| Rapid 30' | `0x0C` | Passed | Operator report |
-| 20°C | `0x0D` | Passed | Operator report |
+| Rapid 30' | `0x0B` | Passed | Operator report |
+| 20°C | `0x0C` | Passed | Operator report |
 | Wool | `0x0E` | Passed | Operator report |
 | Delicates | `0x0F` | Passed | Operator report |
 | Synthetics | `0x10` | Passed | Operator report and initial packet fixtures |
@@ -194,7 +194,9 @@ supported by panel and packet evidence should be added.
 ### C. Command `0x20` (ACU Elapsed / Sub-Cycle Timer Frame)
 
 * **Format:** `A5 EE 01 20 04 9E 2F [HI] [LO] [CRC_HI] [CRC_LO]`  
-* **Current interpretation:** The firmware treats `(HI << 8) | LO` as elapsed cycle minutes and uses it to adjust its local countdown. Recovered examples include `9E 2F 00 00` and `9E 2F 00 04`. The latter appears 239 seconds after the first recovered running status in `cycle-start-pause-i2c-log.txt`, which supports the elapsed interpretation. Synchronized panel observations are needed to verify its relationship to adaptive remaining time.
+* **Current interpretation:** The trailing word may represent elapsed cycle minutes. The logged `9E 2F 00 04` write appears 239 seconds after the first recovered running status in `cycle-start-pause-i2c-log.txt`. The Rapid 30′ capture contains only a pre-Start `9E 2F 00 00` write.
+* **Firmware estimate:** The local countdown starts at the first running status of the cycle and advances after each full minute of active time. Pause freezes the clock. During the observed Rapid 30′ startup gap, `S[2]=0x0B` and `S[3]=0x00` keep the countdown, Running state, and Sensing / Fill phase after the first active status. The `0x1F` completion marker clears the estimate. ESPHome labels the basis in `Remaining Time Source`.
+* **Elapsed diagnostic:** A CRC-valid node `0x01` sample with prefix `9E 2F` must arrive while the cycle clock is running. The numeric diagnostic stays unavailable until then and resets between cycles. A progressing sample can advance the estimate within the nominal duration. Duplicate or regressive values cannot rewind the countdown. Synchronized panel observations are still needed to explain adaptive remaining time.
 
 ### D. Command `0x3F` (Undecoded Exchange)
 

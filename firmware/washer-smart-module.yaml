@@ -571,33 +571,7 @@ text_sensor:
       }
       bool active = (id(reg60_s1) & 0x10) != 0;
       bool paused = (id(reg60_s2) == 0x20);
-      if (active && !paused) {
-        if (!id(was_running)) {
-          // Initialize countdown from nominal program duration on transition from Idle -> Running
-          if (id(nominal_program_minutes) > 0) {
-            // Spin & Drain (0x09) drops from 10m preview to 9m immediately on Start
-            if (id(reg62_b9) == 0x09 && id(nominal_program_minutes) == 10) {
-              id(remaining_minutes) = 9;
-            } else {
-              id(remaining_minutes) = id(nominal_program_minutes);
-            }
-          }
-          id(was_running) = true;
-        }
-        // Phase-aware adjustment: on Spin & Drain (0x09) with Spin=0 RPM (0x01),
-        // entering final drain phase S[3]==0x03 skips spin ramp and jumps to 2 min remaining
-        if (id(reg62_b9) == 0x09 && id(reg62_b1) == 0x01 && id(reg60_s3) == 0x03 && id(remaining_minutes) > 2) {
-          id(remaining_minutes) = 2;
-        }
-        return {"Running"};
-      }
-      if (active && paused) {
-        // Freeze remaining_minutes and preserve was_running across Pause
-        return {"Paused"};
-      }
-      id(was_running) = false;
-      // In Idle / Menu, mirror the preview duration of the selected program & options
-      id(remaining_minutes) = id(nominal_program_minutes);
+      if (active || id(was_running)) return paused ? "Paused" : "Running";
       return {"Idle / Menu"};
 
   - platform: template
@@ -623,8 +597,8 @@ text_sensor:
         case 0x08: return {"Steam Refresh"};
         case 0x09: return {"Spin & Drain"};
         case 0x0A: return {"Rinse & Spin"};
-        case 0x0C: return {"Rapid 30'"};
-        case 0x0D: return {"20°C"};
+        case 0x0B: return {"Rapid 30'"};
+        case 0x0C: return {"20°C"};
         case 0x0E: return {"Wool"};
         case 0x0F: return {"Delicates"};
         case 0x10: return {"Synthetics"};
@@ -719,7 +693,7 @@ text_sensor:
     lambda: |-
       if (!id(reg60_valid)) return {"Off"};
       bool active = (id(reg60_s1) & 0x10) != 0;
-      if (!active) return {"Menu / Ready"};
+      if (!active && !id(was_running)) return {"Menu / Ready"};
       if (id(reg60_s2) == 0x20) return {"Paused"};
       switch (id(reg60_s3)) {
         case 0x00: return {"Sensing / Fill"};
@@ -773,6 +747,14 @@ text_sensor:
       return {buf};
 
   - platform: template
+    name: "Remaining Time Source"
+    entity_category: diagnostic
+    update_interval: 1s
+    lambda: |-
+      if (!id(reg60_valid) || id(remaining_minutes) <= 0) return {"Unavailable"};
+      return id(was_running) ? "Cycle-time estimate" : "Nominal program preview";
+
+  - platform: template
     name: "Decoded Cmd 0x60 State"
     id: decoded_cmd60_hex
     icon: "mdi:chip"
@@ -823,7 +805,7 @@ sensor:
     entity_category: diagnostic
     update_interval: 1s
     lambda: |-
-      if (!id(reg60_valid) || !id(reg20_valid)) return 0;
+      if (!id(reg60_valid) || !id(reg20_valid)) return NAN;
       return id(reg20_elapsed_min);
 
   - platform: template
@@ -854,6 +836,69 @@ interval:
   - interval: 25ms
     then:
       - lambda: |-
+          static uint32_t cycle_elapsed_ms = 0;
+          static uint32_t clock_updated_ms = 0;
+          static int estimate_budget_minutes = 0;
+          static bool clock_running = false;
+
+          auto update_cycle_clock = [&](uint32_t now_ms) {
+            if (clock_running) {
+              cycle_elapsed_ms += now_ms - clock_updated_ms;
+            }
+            clock_updated_ms = now_ms;
+
+            const bool active = (id(reg60_s1) & 0x10) != 0;
+            const bool paused = id(reg60_s2) == 0x20;
+            // Rapid 30' temporarily clears the active bit while the startup phase persists.
+            const bool rapid_startup = id(was_running) && id(reg60_s2) == 0x0B && id(reg60_s3) == 0x00;
+            const bool rapid_complete = id(reg62_b9) == 0x0B && id(reg60_s2) == 0x1F;
+            if (!id(reg60_valid) || rapid_complete || (!active && !rapid_startup)) {
+              clock_running = false;
+              id(was_running) = false;
+              id(reg20_valid) = false;
+              cycle_elapsed_ms = 0;
+              estimate_budget_minutes = 0;
+              id(remaining_minutes) = id(reg60_valid) && !rapid_complete ? id(nominal_program_minutes) : 0;
+              return;
+            }
+
+            clock_running = !paused;
+            if (clock_running) id(was_running) = true;
+            if (!id(was_running)) {
+              id(remaining_minutes) = id(nominal_program_minutes);
+              return;
+            }
+            if (estimate_budget_minutes <= 0) {
+              if (id(nominal_program_minutes) <= 0) return;
+              estimate_budget_minutes = id(nominal_program_minutes);
+              // Spin & Drain shows nine minutes immediately after its ten-minute preview.
+              if (id(reg62_b9) == 0x09 && estimate_budget_minutes == 10) estimate_budget_minutes = 9;
+            }
+
+            const int elapsed_minutes = static_cast<int>(cycle_elapsed_ms / 60000U);
+            int remaining = std::max(1, estimate_budget_minutes - elapsed_minutes);
+            if (clock_running && id(reg62_b9) == 0x09 && id(reg62_b1) == 0x01 &&
+                id(reg60_s3) == 0x03 && remaining > 2) {
+              estimate_budget_minutes = elapsed_minutes + 2;
+              remaining = 2;
+            }
+            id(remaining_minutes) = remaining;
+          };
+
+          auto accept_elapsed_sample = [&](const uint8_t *payload) {
+            if (!clock_running || payload[0] != 0x9E || payload[1] != 0x2F) return;
+            const uint16_t elapsed = (static_cast<uint16_t>(payload[2]) << 8) | payload[3];
+            if (id(reg20_valid) && elapsed <= id(reg20_elapsed_min)) return;
+            id(reg20_valid) = true;
+            id(reg20_elapsed_min) = elapsed;
+            const int corrected = id(nominal_program_minutes) - elapsed;
+            // Advance the estimate and start a full minute from this sample.
+            if (elapsed > 0 && corrected >= 1 && corrected < id(remaining_minutes)) {
+              cycle_elapsed_ms = static_cast<uint32_t>(estimate_budget_minutes - corrected) * 60000U;
+              id(remaining_minutes) = corrected;
+            }
+          };
+
           // CRC-16/CCITT-FALSE (poly=0x1021, init=0xFFFF)
           auto crc16_ccitt = [](const uint8_t *data, size_t len) -> uint16_t {
             uint16_t crc = 0xFFFF;
@@ -882,8 +927,8 @@ interval:
               case 0x08: base = 20;  break; // Steam Refresh (0:20 default)
               case 0x09: base = 10;  break; // Spin & Drain (0:10 verified on display)
               case 0x0A: base = 55;  break; // Rinse & Spin (0:55 default)
-              case 0x0C: base = 30;  break; // Rapid 30' (0:30 default)
-              case 0x0D: base = 110; break; // 20°C (1:50 default)
+              case 0x0B: base = 30;  break; // Rapid 30' (0:30 default)
+              case 0x0C: base = 110; break; // 20°C (1:50 default)
               case 0x0E: base = 85;  break; // Wool (1:25 default)
               case 0x0F: base = 70;  break; // Delicates (1:10 default)
               case 0x10: { // Synthetics panel previews for temperature codes 0x01 to 0x06
@@ -928,6 +973,7 @@ interval:
                       id(reg60_s4) = raw[i + 9];
                       id(reg60_s5) = raw[i + 10];
                       id(reg60_s6) = raw[i + 11];
+                      update_cycle_clock(now_ms);
                       char hex60[32];
                       snprintf(hex60, sizeof(hex60), "%02X %02X %02X %02X %02X %02X %02X",
                                raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8],
@@ -947,9 +993,7 @@ interval:
                       id(reg62_b9) = raw[i + 14];
                       id(nominal_program_minutes) = compute_nominal_minutes(
                           id(reg62_b9), id(reg62_b0), id(reg62_b2), id(reg62_b3));
-                      if (!id(was_running)) {
-                        id(remaining_minutes) = id(nominal_program_minutes);
-                      }
+                      update_cycle_clock(now_ms);
                       char hex62[48];
                       snprintf(hex62, sizeof(hex62), "%02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
                                raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8],
@@ -959,20 +1003,10 @@ interval:
                         id(decoded_cmd62_hex).publish_state(hex62);
                       }
                     } else if (cmd == 0x20 && plen == 0x04) {
-                      uint16_t elapsed = (static_cast<uint16_t>(raw[i + 7]) << 8) | raw[i + 8];
-                      id(reg20_valid) = true;
-                      id(reg20_elapsed_min) = elapsed;
-                      if (id(was_running) && id(nominal_program_minutes) > 0) {
-                        int start_mins = (id(reg62_b9) == 0x09 && id(nominal_program_minutes) == 10)
-                                         ? 10 : id(nominal_program_minutes);
-                        int calc_rem = start_mins - static_cast<int>(elapsed);
-                        if (calc_rem >= 1) {
-                          id(remaining_minutes) = calc_rem;
-                        }
-                      }
+                      if (ch == 0x01) accept_elapsed_sample(raw + i + 5);
                       char hex20[48];
-                      snprintf(hex20, sizeof(hex20), "CMD 0x20: %02X %02X %02X %02X (Elapsed=%um)",
-                               raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8], elapsed);
+                      snprintf(hex20, sizeof(hex20), "CMD 0x20: %02X %02X %02X %02X",
+                               raw[i + 5], raw[i + 6], raw[i + 7], raw[i + 8]);
                       if (id(decoded_aux_hex).state != hex20) {
                         id(decoded_aux_hex).publish_state(hex20);
                       }
@@ -1036,13 +1070,10 @@ interval:
           if (id(i2c_last_activity_ms) == 0 || (now - id(i2c_last_activity_ms)) >= 6000) {
             id(reg60_valid) = false;
             id(reg62_valid) = false;
-            id(reg20_valid) = false;
-            id(reg20_elapsed_min) = 0;
-            id(was_running) = false;
-            id(remaining_minutes) = 0;
             id(nominal_program_minutes) = 0;
             id(key_lock_active) = false;
           }
+          update_cycle_clock(now);
 
           auto append_i2c_log = [&](const char *fragment) {
             if (id(i2c_log_truncated)) return;
@@ -1126,17 +1157,6 @@ interval:
               }
               id(i2c_byte_count)++;
               append_i2c_log(buf);
-            }
-          }
-
-  # 1-minute local countdown tick between ACU Command 0x20 sync updates while Running
-  - interval: 60s
-    then:
-      - lambda: |-
-          if (id(reg60_valid)) {
-            bool running = ((id(reg60_s1) & 0x10) != 0) && (id(reg60_s2) != 0x20);
-            if (running && id(remaining_minutes) > 1) {
-              id(remaining_minutes) -= 1;
             }
           }
 
