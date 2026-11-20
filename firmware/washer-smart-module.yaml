@@ -1,9 +1,17 @@
+substitutions:
+  washer_source_sha256: "untracked"
+
 esphome:
   name: washing-machine
   friendly_name: Washing Machine
+  project:
+    name: 24ariel3.whirlpool_washer_smart_module
+    version: "0.1.0"
   includes:
     - <soc/gpio_struct.h>
     - <soc/gpio_reg.h>
+    - <esp_ota_ops.h>
+    - <esp_partition.h>
   on_boot:
     priority: -100
     then:
@@ -68,6 +76,24 @@ esphome:
               id(i2c_bit_idx) = 0;
             }
           }, nullptr);
+
+      - delay: 2s
+      - lambda: |-
+          std::string identity = "version=" ESPHOME_PROJECT_VERSION
+                                 " source_sha256=${washer_source_sha256} app_sha256=";
+          const esp_partition_t *partition = esp_ota_get_running_partition();
+          uint8_t digest[32];
+          if (partition == nullptr || esp_partition_get_sha256(partition, digest) != ESP_OK) {
+            ESP_LOGW("firmware_identity", "Could not verify the running application image");
+            identity += "unavailable";
+          } else {
+            static constexpr char hex[] = "0123456789abcdef";
+            for (uint8_t byte : digest) {
+              identity += hex[byte >> 4];
+              identity += hex[byte & 0x0F];
+            }
+          }
+          id(firmware_identity).publish_state(identity);
 
 esp32:
   variant: esp32
@@ -528,6 +554,12 @@ binary_sensor:
 # 2. DECODED CYCLE STATUS, OPTIONS, FAULTS & PASSIVE I2C BUS TELEMETRY
 # ==============================================================================
 text_sensor:
+  - platform: template
+    name: "Firmware Identity"
+    id: firmware_identity
+    entity_category: diagnostic
+    update_interval: never
+
   - platform: template
     name: "Cycle State"
     id: cycle_state

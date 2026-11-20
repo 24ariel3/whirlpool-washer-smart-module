@@ -39,11 +39,11 @@ Polled continuously during operation and menu navigation.
 | :---- | :---- | :---- | :---- |
 | **`S[0]`** | Base Mode | `0x85` | Machine active / powered ON status flag. |
 | **`S[1]`** | State Flags | `Bit 3 (0x08)`  `Bit 4 (0x10)`  `Bit 7 (0x80)` | • **Door Closed:** `1` \= Closed, `0` \= Open • **Cycle Running / Active:** `1` \= Running, `0` \= Idle/Menu • **Paused / Door Locked:** `1` \= Paused / Locked |
-| **`S[2]`** | Initial Runtime / Pause | `0x00`  `0x09`  `0x20` | • `0x00` \= Idle / Menu • Initial nominal runtime minutes when Start is pressed (e.g., `0x09` \= 9 min for Spin & Drain) • `0x20` \= Paused state indicator |
-| **`S[3]`** | Sub-Cycle Phase | `0x00`  `0x01`  `0x02`  `0x03` | Current firmware labels while running: `0x00` \= Sensing / Fill, `0x01` \= Washing / Active, `0x02` \= Rinsing, `0x03` \= Spinning / Drain. Exact stage meanings are open (section 4). |
+| **`S[2]`** | Active Program / Pause | `0x00`  `0x01`  `0x09`  `0x20` | `0x00` in idle examples. During runs, `0x01` for Mixed and `0x09` for Spin & Drain match program ID `B[9]`. `0x20` indicates pause in the observed captures. Other programs still need verification. |
+| **`S[3]`** | Sub-Cycle Phase | `0x00`–`0x05`, `0x0B` | Current firmware labels while running: `0x00` \= Sensing / Fill, `0x01` \= Washing / Active, `0x02` \= Rinsing, `0x03` \= Spinning / Drain. Mixed also shows `0x04`, `0x05`, and `0x0B`, whose meanings are open (section 4). |
 | **`S[4]`** | Fault Code | `0x00`  `0x01`  `0x03`  `0x05`  `0x06`  `0x08`  `0x09`  `0x12`  `0x18` | • `0x00` \= No Fault (None) • `F01` \= Water Inlet / Relay • `F03` \= NTC Temp Sensor • `F05` \= Drain Pump / Water Filter Clogged • `F06` \= Door Lock / Motor Tach • `F08` \= Heating Element • `F09` \= Water Overflow • `F12` \= UI/ACU Communication Error • `F18` \= Excess Foam / Suds |
 | **`S[5]`** | Fault Sub-Code | `0x00` onwards | Detailed diagnostic sub-code associated with `S[4]`. |
-| **`S[6]`** | Sync / Frame Counter | Increments / Varies | Internal protocol framing sync counter. |
+| **`S[6]`** | Undecoded Status Byte | Varies | In the Mixed capture this byte rose from `0x21` to `0x26` and fell to `0x23` before the log gap. It also alternated between adjacent values within seconds. Its meaning remains open. |
 
 ---
 
@@ -194,7 +194,45 @@ supported by panel and packet evidence should be added.
 ### C. Command `0x20` (ACU Elapsed / Sub-Cycle Timer Frame)
 
 * **Format:** `A5 EE 01 20 04 9E 2F [HI] [LO] [CRC_HI] [CRC_LO]`  
-* **Current interpretation:** The firmware treats `(HI << 8) | LO` as elapsed cycle minutes and uses it to adjust its local countdown. Recovered examples include `9E 2F 00 00` and `9E 2F 00 04`. Synchronized panel observations are needed to verify the timer semantics and its relationship to adaptive remaining time.
+* **Current interpretation:** The firmware treats `(HI << 8) | LO` as elapsed cycle minutes and uses it to adjust its local countdown. Recovered examples include `9E 2F 00 00` and `9E 2F 00 04`. The latter appears 239 seconds after the first recovered running status in `cycle-start-pause-i2c-log.txt`, which supports the elapsed interpretation. Synchronized panel observations are needed to verify its relationship to adaptive remaining time.
+
+### D. Command `0x3F` (Undecoded Exchange)
+
+Earlier logs showed `0x3F` around startup. The Mixed run capture also contains
+CRC-valid `0x3F` writes with payloads `1A 2F 1B 2F` and `94 2F 9F 2F` at
+`22:25:00`, near the move from phase `0x04` to `0x05`. The first write has a
+CRC-valid `0x3F` reply with payload `2F 94`, also seen at startup. The second
+reply is damaged in this capture.
+
+The write payloads resemble pairs of little-endian addresses. The first would
+span `0x2F1A` through `0x2F1B`, matching the two-byte reply length. The second
+would span `0x2F94` through `0x2F9F`, which includes `0x2F9E`, the value suggested
+by the `9E 2F` prefix in `0x20`. This is a hypothesis to test with a complete
+second reply and timestamped panel readings. The field meanings remain open.
+
+#### Mixed run video comparison
+
+Targeted frames from `photos/washing-machine-logs_program_run.mkv` were aligned
+approximately with the local log clock using the recording's file timestamps.
+The file span and video duration agree to about one second. The camera has no
+visible wall clock, so the log times below are approximate.
+
+| Video position | Approximate local time | Panel | Recovered phase near this time |
+|---|---|---|---|
+| `11:40` | `22:23:41` | Main Wash, `0:29` | `0x04` |
+| `15:00` | `22:27:01` | Main Wash, `0:26` | `0x05` |
+| `20:38` | `22:32:39` | Main Wash, `0:21` | Log gap |
+| `20:39` | `22:32:40` | Rinse, `0:21` | Log gap |
+| `20:40` | `22:32:41` | Rinse, `0:21` | Log gap |
+| `20:41.5` | `22:32:43` | Rinse, `0:24` | Log gap |
+| `32:54` | `22:44:55` | Rinse, `0:14` | `0x0B` |
+
+The panel's three-minute increase occurred well inside the dashboard log gap.
+The captured `0x3F` exchange near `22:25:00` was about 7 minutes 42 seconds
+earlier, with the Main Wash indicator still lit. The two observed Main Wash
+phase codes and the later Rinse phase code show that a panel stage can span
+multiple internal codes. The exact Rinse entry code and timing packet remain
+unverified.
 
 ---
 
@@ -226,14 +264,25 @@ While the core telemetry, state flags, program mapping, and option registers are
      messages before drawing conclusions about the full bus contents. Use the
      paired observations to test candidate timing fields or calibrate a
      program/temperature-based preview model.
+   * *Running evidence:* The Mixed log `washing-machine-logs_program_run.txt`
+     spans `22:23:37` to `22:44:57` with a dashboard reconnect gap of 17 minutes
+     41 seconds. The 163 recovered configuration replies are identical. ESPHome
+     reports `0:29` down to `0:26` on minute ticks while its elapsed sensor
+     stays at `20 min`. After reconnect those values are `0:14` and `44 min`.
+     These are firmware readings. The retained raw log yields no CRC-valid
+     `0x20` frame. The video places the Rinse transition and `0:21` to `0:24`
+     increase inside the gap. Capture the panel and bus continuously across
+     this transition, including auxiliary replies.
 2. **Additional Option Button Bitmasks:**  
    * *Status:* Options such as prewash, temperature profiles, and child lock have been tested on specific programs, but their exact individual bit flags inside `0x62` bytes `B[7]` and `B[8]` are not fully isolated across all 14 programs.  
 3. **Advanced ACU Diagnostic Sub-Codes:**  
    * *Status:* Major error codes (`F01`–`F18`) are fully decoded, but minor manufacturer diagnostic sub-codes in `S[5]` for rare internal hardware faults (e.g., specific inverter driver overcurrent thresholds) lack a complete official documentation cross-reference.
 4. **Wash phase meanings and cycle completion**
-   * *Status:* Running captures contain `0x60 S[3]` codes `0x00` through `0x03`.
-     The exact boundaries and meanings remain provisional. `0x02` appeared
-     briefly during Spin & Drain, and `0x03` followed with spin set to 0 RPM.
+   * *Status:* Running captures contain `0x60 S[3]` codes `0x00` through `0x05`
+     and `0x0B`. The exact boundaries and meanings remain provisional. `0x02`
+     appeared briefly during Spin & Drain, and `0x03` followed with spin set to
+     0 RPM. In Mixed, the panel still showed Main Wash across `0x04` and `0x05`
+     and showed Rinse during the later `0x0B`. The log gap hides Rinse entry.
      Separate drain, spin, and cycle-complete indications remain unverified.
    * *Resolution path:* Record a full wash from start through completion. Align
      CRC-valid status frames with the panel indicators and observed fill,
