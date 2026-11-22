@@ -1,169 +1,535 @@
 # Whirlpool / Indesit WINDY Platform I²C Protocol Specification
 
-## 1\. Overview & Physical Architecture
+## 1. Overview & Physical Architecture
 
-This document details the reverse-engineered I²C protocol used for inter-board communication between the **User Interface (UI) board** (driven by an NXP/Freescale `MCF51AG96` microcontroller) and the **Main Appliance Control Unit (ACU)** (driven by a Renesas `RX130` microcontroller) on Whirlpool WINDY platform washing machines (e.g., 8kg Inverter models).
+This document details the reverse-engineered I²C protocol used for inter-board communication between the **User Interface (UI) board** (I²C Master, NXP/Freescale `MCF51AG96` microcontroller) and the **Main Appliance Control Unit (ACU)** (I²C Slave at 7-bit address `0x48`, Renesas `RX130` microcontroller) on Whirlpool WINDY platform washing machines (e.g., 8 kg Inverter models such as `FFB 8248 BV IL`).
 
-* **Bus Topology:** Multi-master / master-slave I²C bus tapped non-invasively via an ESP32 microcontroller (using high-impedance input pins `GPIO34` for SCL and `GPIO35` for SDA) powered via the main board's `C46 '+'` (12.7V–13.5V) DC rail through a Mini560 buck converter.  
-* **Bus Quirks:** The ACU heavily utilizes **clock-stretching** on `SCL`, and measured inter-edge `SCL` intervals can dip as low as `~1.2 µs` under burst/ISR jitter (nominal bus clock `~85 kHz`, `~11.8 µs` period). During clock-stretching and normal data setup, edge-triggered `SDA` interrupts can race with `SCL` rising edges and falsely register Repeated Starts (`[Sr]`) or STOPs (`[P]`). The firmware handles this with a dedicated Core-1 IRAM Level-3 GPIO ISR (`gpio_isr_register`, with non-I²C GPIO binary sensors polled via `use_interrupt: false`), immediate `GPIO_IN1_REG` sampling before `W1TC`, `SCL`-first arbitration that trusts the hardware-latched `POSEDGE` flag in `GPIO_STATUS1_REG` (with a `~0.5 µs` / `120`-cycle spike filter instead of requiring `SCL == 1` after ISR latency), a `~0.5 µs` `CCOUNT` stability filter on `SDA`, byte-boundary `(curr_byte & 1)` `[Sr]`/`[P]` validation, a `2048`-entry atomic ring buffer drained every `10 ms`, per-segment 1-bit shift recovery, and an `I2C Sniffer Diagnostics` telemetry sensor.
+* **Bus Topology:** Single-master (`UI`) / single-slave (`ACU @ 0x48`) I²C bus tapped passively via an ESP32 (`GPIO34` = SCL, `GPIO35` = SDA, high-impedance inputs with `2.2 kΩ` series + `15 pF` shunt RC damping) powered from the main board's `C46 '+'` (`12.7 V–13.5 V`) DC rail through a Mini560 `5 V` buck converter.
+* **Bus Timing & Physical Quirks:** Direct `GPIO_IN1_REG` waveform captures (sessions `20261121T182359Z-2318e2b2` and `21:01:01` `cap #1`/`#2`) show a `~47 kHz` I²C bus (`t_HI ≈ 10.84 µs` median, `t_LO ≈ 10.14 µs` median, ACU inter-byte **clock-stretching** up to `~1.89 ms`) with `~23–32%` of `SCL` falling edges exhibiting a `~0.16 µs` LOW dip followed by a `0.34–1.50 µs` HIGH bounce (`0` pulses in `1.5–4.0 µs`, `100%` of real clock pulses `> 4 µs`). Furthermore, per-edge GPIO ISRs on ESP32 fail for three proven reasons: (1) **Core-1 `portENTER_CRITICAL()` interrupt stalls of `8–20+ µs`** mask Level 1–3 interrupts (`XCHAL_EXCM_LEVEL = 3`), proven directly by `scl_min` tracking ISR debounce 1:1 (`12.2 µs` at `0.70 µs` debounce → `14.0 µs` at `2.50 µs`, sessions `c5e405eb` & `02e450a0`); (2) **ESP32 Silicon Errata `[GPIO-3.14]`** on the shared `GPIO_STATUS1_REG` bank (`GPIO34`/`GPIO35`); and (3) **falling-edge bounces** latching spurious `POSEDGE` triggers. To eliminate all three completely in software, the firmware uses a **`START`-triggered debounced burst-polling Core-1 IRAM Level-3 ISR**: while idle (`1,1`) only `GPIO35 (SDA)` is armed (`GPIO_INTR_LOW_LEVEL`, `GPIO34` disabled; powered-off `0,0` sleeps on `GPIO34 = HIGH_LEVEL`, `GPIO35 = DISABLE` with zero interrupts). Upon confirmed `START` (including a `100 µs` rescue for delayed `START` entries), the ISR disables both GPIO triggers and tight-polls `GPIO_IN1_REG` for the entire `~6–9 ms` transaction (`25 ms` IWDT safety cap, `3.0 ms` stuck-low power-off exit, `400 µs` idle exit) with a continuous `2.00 µs` (`480`-cycle) `SCL` glitch filter (dead-center in the empty `1.5–4.0 µs` gap) and `0.50 µs` (`120`-cycle) `SDA` debounce, pushing tokens into a `2048`-entry atomic ring buffer drained every `10 ms`, with per-segment `0..8`-bit alignment recovery (preserving non-`0x48` first tokens on delayed-`START` entries), change-only template-sensor publishing, and `I2C Sniffer Diagnostics` telemetry (`Reset I2C Diagnostics`). Verified at `100.00%` CRC OK across both menu sweeps (`918/918` in `ec990d35`) and a full 1200-RPM Spin & Drain cycle (`4,864/4,864` CRC OK, `0` bad, `0` overflows, `2,392/2,392` wire transactions decoded in `20261122T104425Z-507bf097`).
+
+### Table 1-1. Tested Hardware & Firmware Reference
+
+| Component | Model / Platform | Part Numbers | Firmware | Bus Role |
+|---|---|---|---|---|
+| **Appliance** | Whirlpool `FFB 8248 BV IL` (8 kg Inverter) | `Ind.C. 7599 9158 7112`<br>`Prod.N. 859991587110` (12NC `859991587112`) | — | Host washing machine |
+| **UI Display Board** | `FRESHCARE.BDGT.AG96` (`MCF51AG96` MCU) | `Code 21027490501` / `W11022536`<br>`Bitron Code 30414496` | `FW1: 04.00.15` | I²C Master (initiates all polls & writes) |
+| **Main ACU Board** | `HeT` Inverter ACU (`Renesas RX130` + motor DSP) | `IND VAR.SUP. 21501415401`<br>`WHR Var.Sup. W11513130B` | `FW1: 8.3.13` (motor DSP)<br>`FW2: 35.01.10` (main MCU) | I²C Slave `0x48` (reports `FW2` in `Cmd 0x49 +03..+05`) |
+
+*(Unit serial numbers and order numbers are intentionally omitted.)*
 
 ---
 
-## 2\. Frame Structure & Checksum Algorithm
+## 2. Wire-Level I²C Transaction Formats & Frame Envelopes
 
-Every valid command frame transmitted between the UI and the Main ACU follows a strict packet layout:
+Every WINDY exchange is initiated by the UI board (`Master`) addressing the ACU (`Slave`) at 7-bit I²C address **`0x48`** (`0x90` write / `0x91` read). Three transaction patterns appear on the wire:
+
+### Figure 2-1. I²C Wire Transaction Diagrams
 
 ```text
-A5 EE | NODE | CMD | LEN | PAYLOAD (LEN bytes) | CRC_HI CRC_LO
+1. Write-Then-Read Exchange (Node 0x01 — Cmd 0x60, 0x62, 0x3F):
+   UI -> ACU (Request):
+   +---+---------+---+---+---+---+------+-----+-----+----------------+--------+--------+
+   | S | 0x48(W) | + | A5| EE| 01| CMD  | LEN |  +  |  PAYLOAD[0..N] | CRC_HI | CRC_LO | +
+   +---+---------+---+---+---+---+------+-----+-----+----------------+--------+--------+
+   ACU -> UI (Response):
+   +----+---------+---+---+---+---+---+---+------+-----+----------------+--------+--------+---+---+
+   | Sr | 0x48(R) | + | 5A| + | A5| EE| 01| CMD  | LEN |  PAYLOAD[0..M] | CRC_HI | CRC_LO | ! | P |
+   +----+---------+---+---+---+---+---+---+------+-----+----------------+--------+--------+---+---+
+
+2. Write-With-ACK Exchange (Node 0x01 — Cmd 0x61, 0x20, 0x5F):
+   UI -> ACU (Command / Data Write):                                   ACU -> UI (ACK):
+   +---+---------+---+---+---+---+------+-----+----------------+--------+--------+----+---------+---+---+---+---+
+   | S | 0x48(W) | + | A5| EE| 01| CMD  | LEN |  PAYLOAD[0..N] | CRC_HI | CRC_LO | Sr | 0x48(R) | + | 5A| ! | P |
+   +---+---------+---+---+---+---+------+-----+----------------+--------+--------+----+---------+---+---+---+---+
+
+3. Startup Identification Exchange (Node 0x00 — Cmd 0x49, 1-Byte Additive Checksum):
+   UI -> ACU (Request, 7 bytes):
+   +---+---------+---+---+---+---+------+-----+------+------+
+   | S | 0x48(W) | + | A5| EE| 00| 0x49 | 0x01| 0x30 | SUM8 | +
+   +---+---------+---+---+---+---+------+-----+------+------+
+   ACU -> UI (Response, 46 bytes):
+   +----+---------+---+---+---+---+---+---+------+------+-----------------+------+---+---+
+   | Sr | 0x48(R) | + | 5A| + | A5| EE| 00| 0x49 | 0x28 | PAYLOAD[0..39]  | SUM8 | ! | P |
+   +----+---------+---+---+---+---+---+---+------+------+-----------------+------+---+---+
+
+LEGEND: S = START; Sr = Repeated START; P = STOP; + = I2C ACK (SDA=0); ! = I2C NACK (SDA=1);
+        0x48(W) = 0x90; 0x48(R) = 0x91; 0x5A = ACU Application-Layer Read ACK Prefix
 ```
 
-`NODE` identifies the protocol node or channel, `CMD` identifies the command,
-and `LEN` gives the payload length in bytes.
+### Figure 2-2. Application Frame Structure
 
-* **Sync Header:** Always `0xA5 0xEE`.  
-* **Checksum (CRC-16):** Calculated over all bytes from the start of the frame (`A5 EE`) up to the end of the payload (`LEN` bytes) using **CRC-16/CCITT-FALSE** (`poly = 0x1021`, `init = 0xFFFF`). Valid frames satisfy `crc16_ccitt(frame) == 0` when checking the 16-bit appended checksum.  
-* **ACK / Read Prefixes:** When the UI performs a read (`0x48(R)`), the ACU prefixes the stream with an `ACK` byte (`0x5A`) immediately preceding the `A5 EE` magic header.
+```text
+Node 0x01 Frame (CRC-16/CCITT-FALSE, Total = 5 + LEN + 2 bytes):
+Byte   |   0   |   1   |   2   |   3   |   4   |  5 .. 5+LEN-1   | 5+LEN  | 5+LEN+1 |
+-------+-------+-------+-------+-------+-------+-----------------+--------+---------+
+Field  | SYNC0 | SYNC1 | NODE  |  CMD  |  LEN  | PAYLOAD[0..L-1] | CRC_HI | CRC_LO  |
+Value  | 0xA5  | 0xEE  | 0x01  |  cmd  |  len  |   payload...    | crc16  |  crc16  |
 
----
+Node 0x00 Frame (8-Bit Additive Checksum, Total = 5 + LEN + 1 bytes):
+Byte   |   0   |   1   |   2   |   3   |   4   |  5 .. 5+LEN-1   | 5+LEN  |
+-------+-------+-------+-------+-------+-------+-----------------+--------+
+Field  | SYNC0 | SYNC1 | NODE  |  CMD  |  LEN  | PAYLOAD[0..L-1] |  SUM8  |
+Value  | 0xA5  | 0xEE  | 0x00  | 0x49  |  len  |   payload...    |  sum8  |
+```
 
-## 3\. Decoded Command Registers & Byte Meanings
+### Table 2-1. Frame Envelope Field Descriptions
 
-### A. Command `0x60` (7-Byte Live Machine State & Telemetry Frame)
-
-Polled continuously during operation and menu navigation.
-
-* **Request (`UI -> ACU`):** `A5 EE 01 60 01 07 F6 94`  
-* **Response (`ACU -> UI`):** `5A A5 EE 01 60 07` \| `S[0]` `S[1]` `S[2]` `S[3]` `S[4]` `S[5]` `S[6]` \| `CRC_HI CRC_LO`
-
-| Byte Index | Name | Bitmask / Values | Meaning |
-| :---- | :---- | :---- | :---- |
-| **`S[0]`** | Base Mode | `0x01`, `0x85` | Initial boot reply reports `0x01`, transitioning `~171 ms` later to `0x85` (powered ON / active). |
-| **`S[1]`** | State Flags | `Bit 3 (0x08)`  `Bit 4 (0x10)`  `Bit 7 (0x80)` | • **Door Closed (`0x08`):** `1` \= Closed, `0` \= Open • **Door Locked / Interlock Active (`0x10`):** `1` \= Locked (red door-lock icon ON), `0` \= Unlocked (icon OFF). Verified `96/96` (`100%`) across Spin & Drain, including temporarily clearing (`0x98 -> 0x88`) during the startup gap while the red lock turns OFF, remaining set through `End` onset, and clearing (`0x18 -> 0x08`) at final unlock. • **Startup / Pre-Run Flag (`0x80`):** Set only during the initial startup window (`S[3] = 0x00`, e.g., `~35 s` on Spin & Drain) and clear during steady-state running while the door remains physically locked (previously misattributed to Door Locked). |
-| **`S[2]`** | Active Program / Pause / End | `0x00`, `<prog_id>`, `0x1F`, `0x20` | `0x00` \= Idle / Menu. While running, mirrors active program ID `B[9]` (`0x01` Mixed, `0x09` Spin & Drain, `0x0B` Rapid 30'). `0x20` \= Paused. **`0x1F` \= Cycle Complete (`End`)**, confirmed across both Rapid 30' (`85 18 1F 0B`) and Spin & Drain (`85 18 1F 09`), with `S[3]` reverting to the program ID. |
-| **`S[3]`** | Sub-Cycle Phase (Program-Relative) | `0x00`–`0x05`, `0x0B` (or `<prog_id>` in Idle/`End`) | In Idle (`S[2]=0x00`) and Complete (`S[2]=0x1F`), mirrors the selected program ID. While running, codes are **program-relative**: wash programs use `0x00` \= Sensing / Fill, `0x01` \= Washing / Active, `0x02` \= Rinsing, `0x03` \= Spinning / Drain (Mixed also shows `0x04`, `0x05`, `0x0B`); Spin & Drain (`0x09`) steps `0x00` (startup) -> `0x01` (main spin/drain, `~7m 14s`) -> `0x02` (`1.9 s`) -> `0x03` (final spin/drain, `~90 s`, triggers `0:03 -> 0:02` jump) -> `0x04` (coast-down, `~10 s`) while only the Spin icon is lit on the panel. |
-| **`S[4]`** | Fault Code | `0x00`  `0x01`  `0x03`  `0x05`  `0x06`  `0x08`  `0x09`  `0x12`  `0x18` | • `0x00` \= No Fault (None) • `F01` \= Water Inlet / Relay • `F03` \= NTC Temp Sensor • `F05` \= Drain Pump / Water Filter Clogged • `F06` \= Door Lock / Motor Tach • `F08` \= Heating Element • `F09` \= Water Overflow • `F12` \= UI/ACU Communication Error • `F18` \= Excess Foam / Suds |
-| **`S[5]`** | Fault Sub-Code | `0x00` onwards | Detailed diagnostic sub-code associated with `S[4]`. |
-| **`S[6]`** | Drum / Water Temperature (NTC Telemetry) | `0x17`–`0x26` (`23`–`38` °C); `0x00` at initial boot | Integer `°C` sump NTC telemetry (exposed as `Water Temperature` in ESPHome, filtering `!reg60_valid` and the transient `0x00` boot sample): initializes `0x00 -> 0x18` (`24 °C`) `0.6 s` after power-on; on Cold Spin & Drain drifts `23 -> 25 °C`; on 30 °C Rapid 30′ climbs `23 -> 31 °C` during heating (`S[3]=0x04`) and drops `30 -> 26 °C` in `34 s` on cold-rinse refill (`S[3]=0x05`); on 40 °C Mixed rises `33 -> 38 °C`, cools to `35 °C`, and drops to `25 °C` in rinse. |
-
----
-
-### B. Command `0x61` / `0x62` (11-Byte Configuration & Menu Loopback Frame)
-
-Exchanged whenever options, temperatures, spin speeds, or rotary programs are adjusted in the menu.
-
-* **Request (`UI -> ACU`):** `A5 EE 01 62 01 0B 59 78`  
-* **Response (`ACU -> UI`):** `5A A5 EE 01 62 0B` \| `B[0]` `B[1]` `B[2]` `B[3]` `B[4]` `B[5]` `B[6]` `B[7]` `B[8]` `B[9]` `B[10]` \| `CRC_HI CRC_LO`
-
-| Byte Index | Parameter | Decoded Values & Mappings |
-| :---- | :---- | :---- |
-| **`B[0]`** | **Water Temperature** | `0x01` \= Cold (panel `--`), `0x02` \= `20°C`, `0x03` \= `30°C`, `0x04` \= `40°C`, `0x05` \= `50°C`, `0x06` \= `60°C`, `0x07` \= `70°C`, `0x08` \= `90°C` |
-| **`B[1]`** | **Spin Speed** | `0x01` \= `0 RPM (No Spin)`, `0x02` \= `400 RPM`, `0x03` \= `500 RPM`, `0x04` \= `600 RPM`, `0x05` \= `700 RPM`, `0x06` \= `800 RPM`, `0x07` \= `1000 RPM`, `0x08` \= `1200 RPM` |
-| **`B[2]`** | **Intensive Rinse** | `0x01` \= Off, `0x02` \= Level 1, `0x03` \= Level 2, `0x04` \= Level 3 |
-| **`B[3]`** | **Clean+ (Soil Level)** | `0x01` \= Off, `0x02` \= Light, `0x03` \= Medium, `0x04` \= Intensive |
-| **`B[4]`** | **FreshCare+** | `0x01` \= Off, `0x02` \= ON |
-| **`B[5]`** | **Start Delay** | `0x01` \= Off, Value `> 0x01` \= Active Delay hours (`Value - 1`) |
-| **`B[6]`** | **Program Mirror / Variant** | `B[9] + 1` (settled); `0x00` on initial boot `0x61` | Tracks `B[9] + 1` across settled dial selections (`0x0D/0x0C` 20°C, `0x0C/0x0B` Rapid 30', `0x0B/0x0A` Rinse & Spin, `0x0A/0x09` Spin & Drain, `0x11/0x10` Synthetics). On initial boot `0x61`, UI sends `0x00` before ACU echoes `B[9] + 1`. |
-| **`B[7]`** | **Cycle Start Trigger** | `0x01` \= Idle/Normal, `0x02` \= Start Cycle Command | Verified in Spin & Drain (`L1026`): UI transiently sends `B[7] = 0x02` in `Cmd 0x61` upon Start press (`47 ms` before debounced physical button state), while ACU `Cmd 0x62` loopback stays `0x01`. |
-| **`B[8]`** | **Reserved Flag** | `0x01` | Constant `0x01` in all observed menu and running captures. |
-| **`B[9]`** | **Primary Program ID** | `0x01` \= Mixed, `0x02` \= White, `0x03` \= Cotton, `0x04` \= ECO 40-60, `0x06` \= Sport, `0x07` \= Duvet, `0x08` \= Steam Refresh, `0x09` \= Spin & Drain, `0x0A` \= Rinse & Spin, `0x0B` \= Rapid 30', `0x0C` \= 20°C, `0x0E` \= Wool, `0x0F` \= Delicates, `0x10` \= Synthetics |
-| **`B[10]`** | **UI Mode / Status** | `0x01` \= Booting, `0x02` \= Active Menu / Ready |
+| Byte | Field | Value / Format | Description |
+|---:|---|---|---|
+| `0:1` | `SYNC[1:0]` | `0xA5 0xEE` | Fixed two-byte frame synchronization header on every request and response. On `0x48(R)` reads, the ACU always sends a `0x5A` ACK byte immediately before `0xA5 0xEE` (or `0x5A!` alone on write-ACK transactions). |
+| `2` | `NODE` | `0x00`, `0x01` | Protocol node / channel selector.<br>`0x00` : Low-level device identification channel (uses 1-byte `SUM8` checksum).<br>`0x01` : Main appliance control & telemetry channel (uses 2-byte `CRC-16`). |
+| `3` | `CMD` | `uint8` | Command / register opcode (see Table 3-1). |
+| `4` | `LEN` | `uint8` | Number of bytes in `PAYLOAD[0..LEN-1]` (excludes header and checksum). |
+| `5..5+L-1` | `PAYLOAD` | `LEN` bytes | Command-specific request parameters or response register bytes. |
+| Tail | `CRC[15:0]` / `SUM8` | `uint16 BE` / `uint8` | **Node `0x01` (`CRC-16/CCITT-FALSE`):** `poly = 0x1021`, `init = 0xFFFF`, big-endian over bytes `0 .. 5+LEN-1` (`crc16_ccitt(full_frame) == 0`).<br>**Node `0x00` (`SUM8`):** `sum(bytes[0 .. 5+LEN-1]) & 0xFF` (verified on both 7 B request `0x0D` and 46 B reply `0x13`). |
 
 ---
 
-#### Temperature decoding evidence and validation
+## 3. Command Map Summary
 
-The local capture `logs/washing-machine-logs_temperature_sweep.txt` contains
-14 CRC-valid configuration frames for Synthetics (`B[9] = 0x10`). Their temperature
-sequence is `0x04 -> 0x03 -> 0x02 -> 0x01 -> 0x06 -> 0x05 -> 0x04`. The operator
-observed `40 -> 30 -> 20 -> -- -> 60 -> 50 -> 40` on the panel. These observations
-establish `B[0]` values `0x01` through `0x06`. The Cold selection also appears in a valid
-`0x61` frame. Both `0x61` and `0x62` configuration frames update this register.
+### Table 3-1. WINDY I²C Command Map (Slave Address `0x48`)
 
-The earlier decoder omitted 50°C and incorrectly assigned 60°C to `0x05` and
-90°C to `0x06`. The corrected firmware decodes the received temperature byte
-directly. Packet excerpts and the extracted C++ temperature lambda are covered
-by regression tests, including arbitrary code order and invalid/unknown values.
+| Node | Cmd | Name | Direction | Req `LEN` | Rsp `LEN` | Checksum | Cadence / Trigger | Section |
+|---|---|---|---|---:|---:|---|---|---|
+| `0x01` | **`0x60`** | **Live Machine State** | UI → ACU → UI (`R`) | `0x01` (`0x07`) | `0x07` | `CRC-16` | Continuous poll (`~0.64 s`) | [4.1](#41-command-0x60--live-machine-state-register-node-0x01-len--0x07) |
+| `0x01` | **`0x61`** | **Configuration & Action Write** | UI → ACU (`W`) | `0x0B` | `5A!` ACK | `CRC-16` | On dial/option change, Start (`B[7]=0x02`), Power Off (`B[7]=0x03`) | [4.2](#42-command-0x61--0x62--configuration--menu-register-node-0x01-len--0x0b) |
+| `0x01` | **`0x62`** | **Configuration Loopback Read** | UI → ACU → UI (`R`) | `0x01` (`0x0B`) | `0x0B` | `CRC-16` | Continuous poll (`~0.64 s`, `~47 ms` after `0x60`) | [4.2](#42-command-0x61--0x62--configuration--menu-register-node-0x01-len--0x0b) |
+| `0x01` | **`0x20`** | **ACU RAM Write (Elapsed Timer)** | UI → ACU (`W`) | `0x04` | `5A!` ACK | `CRC-16` | Pre-start reset (`0`), every `~60.75 s` while running, and `~44 ms` after `0x3F` jumps | [4.3](#43-command-0x20--acu-ram-write--elapsed-minute-register-node-0x01-len--0x04) |
+| `0x01` | **`0x3F`** | **ACU Memory Range Read** | UI → ACU → UI (`R`) | `0x04` | `END-START+1` (`2/4/12`) | `CRC-16` | Boot (`0x6012`, `0x93D0`, `0x2F1A`, `0x2F94`) & every `S[3]` phase transition | [4.4](#44-command-0x3f--acu-memory-range-read--progress-block-node-0x01) |
+| `0x00` | **`0x49`** | **Startup Identification** | UI → ACU → UI (`R`) | `0x01` (`0x30`) | `0x28` (`40 B`) | `SUM8` | Power-on handshake (`2×` back-to-back) | [4.5](#45-command-0x49--startup-identification-descriptor-node-0x00-len--0x28) |
+| `0x01` | **`0x5F`** | **Power-Down / Bus Sleep** | UI → ACU (`W`) | `0x02` (`01 06`) | `5A!` ACK | `CRC-16` | `30.8 s` after Power Off, immediately before bus silence | [4.6](#46-command-0x5f--power-down--bus-sleep-command-node-0x01-len--0x02) |
 
-The operator has since validated the temperature sweep on the updated firmware,
-including `0x07 = 70°C` and `0x08 = 90°C`. These assignments are now recorded as
-operator-confirmed. Archived packet fixtures cover the original Synthetics
-sweep, and byte-input regressions also exercise the two high-temperature codes.
-Other unrecognized codes are shown in hexadecimal. For future regression runs,
-record the selected program ID, raw temperature code, visible value, and ESPHome
-value for every available setting.
+---
 
-#### Nominal program durations
+## 4. Detailed Command & Register Field Descriptions
 
-The firmware's local base-duration table uses these operator-supplied preview
-times. The duration calculator applies rinse and Clean+ adjustments to the base
-value. Tests execute the actual C++ calculator with both options off and check
-all 14 entries.
+> **LEGEND (used across all register figures and tables below):**  
+> `R/W` = Read/Write (`UI` writes via `0x61` / `0x20`, reads via `0x62` / `0x3F`); `R` = Read-only (`ACU → UI`); `W` = Write-only (`UI → ACU`); `-n` = observed value after boot / idle reset; `h` = hexadecimal; `b` = binary.
 
-| Program | I2C program ID `B[9]` | Base duration | Minutes |
+---
+
+### 4.1 Command `0x60` — Live Machine State Register (`Node 0x01`, `LEN = 0x07`)
+
+Polled continuously by the UI board (`~0.64 s` cadence) during boot, menu navigation, running cycles, `End`, and the 30.8 s post-power-off cooldown.
+
+* **Request (`UI → ACU`):** `A5 EE 01 60 01 07 F6 94` (requests `0x07` status bytes)
+* **Response (`ACU → UI`):** `5A A5 EE 01 60 07 | S[0] S[1] S[2] S[3] S[4] S[5] S[6] | CRC_HI CRC_LO`
+
+#### Figure 4-1. Command `0x60` Payload Layout (`S[0..6]`)
+
+```text
+Byte   |    S[0]    |     S[1]     |     S[2]     |    S[3]     |    S[4]    |    S[5]    |    S[6]    |
+-------+------------+--------------+--------------+-------------+------------+------------+------------+
+Field  |  BASE_MODE | STATE_FLAGS  |  RUN_STATE   |  SUB_PHASE  | FAULT_CODE | FAULT_SUB  | WATER_TEMP |
+Access |   R-85h    |    R-00h     |    R-00h     |   R-<prog>  |   R-00h    |   R-00h    |   R-18h    |
+```
+
+#### Figure 4-2. `S[1]` (`STATE_FLAGS`) Bit-Field Layout
+
+```text
+Bit    |    7    |     6     |     5     |      4      |      3      |     2     |     1     |     0     |
+-------+---------+-----------+-----------+-------------+-------------+-----------+-----------+-----------+
+Field  | STARTUP |        RESERVED       | DOOR_LOCKED | DOOR_CLOSED |             RESERVED              |
+Access |   R-0b  |        R-00b          |    R-0b     |    R-0b     |              R-000b               |
+```
+
+*LEGEND: `R` = Read-only (`ACU → UI`); `-n` = value after idle reset (door open)*
+
+#### Table 4-1. `S[1]` (`STATE_FLAGS`) Bit Descriptions
+
+| Bit | Field | Type | Reset | Description |
+|---:|---|---|---|---|
+| `7` | `STARTUP` | `R` | `0b` | **Entrapment / Sensing Routine flag** *(confirmed by WINDY Technical Presentation p. 21)*<br>Set during Whirlpool's child/pet entrapment check at the start or resume of every customer cycle when the door may have been opened (`~30 s`: lock door, `~0.5 s` motor pulse, unlock for `~6 s`, relock; skipped in Service/Autotest and Demo modes). Clears once steady-state running begins (`S[3]` advances or routine completes).<br>`0b` : Steady-state running, idle, paused, or complete<br>`1b` : Entrapment / Sensing startup sequence active (`S[3] = 0x00`) |
+| `6:5` | `RESERVED` | `R` | `00b` | Always `00b` in all verified captures. |
+| `4` | `DOOR_LOCKED` | `R` | `0b` | **Door interlock status (red door-lock icon)**<br>Verified `100%` against synchronized video across Spin & Drain, including temporarily clearing (`0x98 → 0x88`) during the `~6.5 s` startup lock-off gap while the red icon turns OFF, staying `1b` at `End` onset, and clearing (`0x18 → 0x08`) at final unlock.<br>`0b` : Door unlocked (red lock icon OFF)<br>`1b` : Door physically locked / interlock engaged (red lock icon ON) |
+| `3` | `DOOR_CLOSED` | `R` | `0b` | **Door latch switch status**<br>`0b` : Door open (Start presses are rejected locally on the UI board with a warning beep)<br>`1b` : Door closed |
+| `2:0` | `RESERVED` | `R` | `000b` | Always `000b` in all verified captures. |
+
+#### Table 4-2. Command `0x60` Byte Field Descriptions (`S[0..6]`)
+
+| Byte | Field | Type | Reset | Description |
+|---:|---|---|---|---|
+| `S[0]` | `BASE_MODE` | `R` | `85h` | **ACU operating mode**<br>`00h` : First boot poll (`+9.56 s`, all-zero payload)<br>`01h` : Initial boot transition (`+10.18 s`, lasts `~171–670 ms`)<br>`85h` : Powered ON / active ACU telemetry |
+| `S[1]` | `STATE_FLAGS` | `R` | `00h` | **Hardware interlock & startup bitmask** — see Figure 4-2 and Table 4-1.<br>Common values: `00h` (open), `08h` (closed), `18h` (closed + locked), `98h` (closed + locked + startup), `88h` (closed + startup lock-off gap). |
+| `S[2]` | `RUN_STATE` | `R` | `00h` | **Active program / pause / cycle-complete state**<br>`00h` : Idle / Menu (or Power-Off Standby when `B[10] = 01h`)<br>`01h..10h` : Running — mirrors active program ID `B[9]` (e.g., `01h` Mixed, `09h` Spin & Drain, `0Bh` Rapid 30′)<br>`1Fh` : **Cycle Complete (`End`)** — `S[3]` reverts to `<prog_id>`, UI displays `End` and chimes 3× upon unlock<br>`20h` : **Paused** |
+| `S[3]` | `SUB_PHASE` | `R` | `<prog>` | **Program-relative sub-cycle phase (or program ID when Idle/`End`)**<br>When `S[2] = 00h` or `1Fh`: mirrors selected program ID (`00h` during standby cooldown).<br>When running on **Spin & Drain (`09h`)**:<br>`00h` : Draining / Startup (`~37 s`, includes `6.5 s` lock-off gap)<br>`01h` : Main Spin / Drain (`~7 m 14 s`, `0x3F` mask `0x0003`)<br>`02h` : Intermediate transition (`~1.3–1.9 s`, `0x3F` mask `0x0007`)<br>`03h` : Final Spin / Drain (`~90 s`, `0x3F` mask `0x000F`, triggers `0:03 → 0:02` jump)<br>`04h` : Coast Down (`~10 s`, `0x3F` mask `0x001F`)<br>When running on **Rinse & Spin (`0Ah`)**: `00h` Sensing/Fill, `01h–02h` Rinsing, `03h` Spinning/Drain, `04h` Coast Down.<br>When running on **Wash programs**: `00h` Sensing/Fill, `01h` Washing/Active, `02h` Rinsing, `03h` Spinning/Drain (higher codes `04h`, `05h`, `0Bh` observed on Mixed/Rapid 30′). |
+| `S[4]` | `FAULT_CODE` | `R` | `00h` | **Active Arcadia / WINDY fault code** *(cross-referenced to official Fault Table, Section 4.7 / Table 4-9)*<br>`00h` : No fault (`None`)<br>`01h` (`F01`) : Motor / Inverter / Heater / Drain Triac & Feedback / Pressure Switch Range<br>`02h` (`F02`) : Motor / Tachometer / Phase / Overheating<br>`03h` (`F03`) : Wash NTC Temperature Sensor<br>`04h` (`F04`) : Water Leakage (Aquastop)<br>`05h` (`F05`) : Drain Pump / Filter Clogged / Linear Pressure Switch<br>`06h` (`F06`) : Door Lock / Mains Frequency Signal<br>`07h` (`F07`) : Heating Element Not Wired / Timeout *(Warning)*<br>`08h` (`F08`) : Wash Heating Element Earth Leakage / Relay Short<br>`09h` (`F09`) : Setting File / EEPROM Error<br>`0Bh` (`F11`) : Drain Pump Open / Triac Short / Diverter Relay<br>`0Ch` (`F12`) : UI / ACU Communication Error<br>`0Dh` (`F13`) : Dryer NTC / Condenser / Blower *(washer-dryer)*<br>`0Fh` (`F15`) : Dryer Heater / Diverter / Pump / Prewash Valve<br>`10h` (`F16`) : Drum Lock Triac / Feedback *(top-loader)*<br>`12h` (`F18`) : No UART Communication Between DSP and Main PCB<br>`13h` (`F19`) : Dryer Fan Motor / Triac / Relay *(washer-dryer)*<br>*(Note: `h2o` [No Water] is a separate recoverable fill warning [Tech Presentation p. 26], NOT `F01`. Wire encoding for `>= F10` follows `Node 0x01` binary `uint8` convention and awaits live confirmation.)* |
+| `S[5]` | `FAULT_SUB` | `R` | `00h` | **Arcadia / WINDY hexadecimal diagnostic sub-code** (`00h` when no fault active). See complete 68-entry `S[4]` + `S[5]` reference in [Section 4.7](#47-arcadia--windy-fault-s4--sub-code-s5-reference). |
+| `S[6]` | `WATER_TEMP` | `R` | `18h` | **Sump NTC water/drum temperature (`uint8`, integer `°C`)**<br>`00h` : Initial boot placeholder (`+9.56 s`, filtered out by ESPHome)<br>`17h..26h` : `23 °C`–`38 °C` observed live (e.g., `23→25 °C` on Cold Spin & Drain; `23→31→26 °C` on 30 °C Rapid 30′; `33→38→25 °C` on 40 °C Mixed). |
+
+---
+
+### 4.2 Command `0x61` / `0x62` — Configuration & Menu Register (`Node 0x01`, `LEN = 0x0B`)
+
+The UI writes the 11-byte configuration block via **`Cmd 0x61`** whenever the user changes the dial/options or presses Start/Power Off, and continuously reads back the ACU's mirrored copy via **`Cmd 0x62`** (`~0.64 s` cadence). Both commands share the exact same 11-byte payload layout `B[0..10]`.
+
+* **`Cmd 0x61` Write (`UI → ACU`):** `A5 EE 01 61 0B | B[0..10] | CRC_HI CRC_LO` → `[Sr] 0x48(R)+ 5A!`
+* **`Cmd 0x62` Poll (`UI → ACU`):** `A5 EE 01 62 01 0B 59 78`
+* **`Cmd 0x62` Reply (`ACU → UI`):** `5A A5 EE 01 62 0B | B[0..10] | CRC_HI CRC_LO`
+
+#### Figure 4-3. Command `0x61` / `0x62` Payload Layout (`B[0..10]`)
+
+```text
+Byte   |   B[0]   |   B[1]   |   B[2]   |   B[3]   |    B[4]   |    B[5]     |
+-------+----------+----------+----------+----------+-----------+-------------+
+Field  |   TEMP   |   SPIN   |  RINSE   |  CLEAN+  | FRESHCARE | START_DELAY |
+Access | R/W-04h  | R/W-08h  | R/W-01h  | R/W-01h  |  R/W-01h  |   R/W-01h   |
+-------+----------+----------+----------+----------+-----------+-------------+
+Byte   |   B[6]   |   B[7]   |   B[8]   |   B[9]   |   B[10]   |
+-------+----------+----------+----------+----------+-----------+
+Field  | PROG_MIR |  ACTION  | RESERVED | PROG_ID  |  UI_MODE  |
+Access | R/W-B9+1 | R/W-01h  | R/W-01h  | R/W-09h  |  R/W-02h  |
+```
+
+*LEGEND: `R/W` = Written via `Cmd 0x61`, read back via `Cmd 0x62`; `-n` = typical default value when active*
+
+#### Table 4-3. Command `0x61` / `0x62` Byte Field Descriptions (`B[0..10]`)
+
+| Byte | Field | Type | Default | Description |
+|---:|---|---|---|---|
+| `B[0]` | `TEMP` | `R/W` | `04h` | **Selected water temperature** *(operator-verified `01h–08h`)*<br>`01h` : Cold (panel `--`)<br>`02h` : `20 °C`<br>`03h` : `30 °C`<br>`04h` : `40 °C`<br>`05h` : `50 °C`<br>`06h` : `60 °C`<br>`07h` : `70 °C`<br>`08h` : `90 °C` |
+| `B[1]` | `SPIN` | `R/W` | `08h` | **Selected spin speed** *(operator-verified `01h–08h` across all 14 programs)*<br>`01h` : `0 RPM` (No Spin)<br>`02h` : `400 RPM`<br>`03h` : `500 RPM`<br>`04h` : `600 RPM`<br>`05h` : `700 RPM`<br>`06h` : `800 RPM`<br>`07h` : `1000 RPM`<br>`08h` : `1200 RPM` |
+| `B[2]` | `RINSE` | `R/W` | `01h` | **Intensive Rinse level**<br>`01h` : Off<br>`02h` : Level 1<br>`03h` : Level 2<br>`04h` : Level 3 |
+| `B[3]` | `CLEAN+` | `R/W` | `01h` | **Clean+ soil level**<br>`01h` : Off<br>`02h` : Light (Fast)<br>`03h` : Medium (Daily)<br>`04h` : Intensive |
+| `B[4]` | `FRESHCARE` | `R/W` | `01h` | **FreshCare+ steam tumble**<br>`01h` : Off<br>`02h` : ON |
+| `B[5]` | `START_DELAY` | `R/W` | `01h` | **Start Delay selection**<br>`01h` : Off (`0.0 h`)<br>Panel steps `0:30..10:00` in `0:30` steps (`02h..15h` provisional), then `11:00..24:00` in `1:00` steps (`16h..23h` provisional), wrapping to `0` *(pending live `B[5]` click-sweep capture)*. |
+| `B[6]` | `PROG_MIR` | `R/W` | `B[9]+1` | **Program mirror / variant index**<br>`00h` : Transient first boot `0x61`<br>`01h` : Power-off / standby cooldown (`B[10] = 01h`)<br>`B[9] + 1` : Settled active menu value (e.g., `0Ah` for Spin & Drain `09h`, `11h` for Synthetics `10h`). |
+| `B[7]` | `ACTION` | `R/W` | `01h` | **Transient cycle command trigger** *(verified in `507bf097`; echoes briefly in `0x62` then returns to `01h`)*<br>`01h` : Idle / Normal<br>`02h` : **Start Cycle** (sent `~47 ms` before debounced physical Start switch; NOT sent if door is open)<br>`03h` : **Power Off / Standby** (clears `End` and starts 30.8 s standby cooldown) |
+| `B[8]` | `RESERVED` | `R/W` | `01h` | Constant `01h` in all observed captures. |
+| `B[9]` | `PROG_ID` | `R/W` | — | **Rotary selector program ID**<br>`01h` : Mixed (`1:00`) · `02h` : White (`2:35`) · `03h` : Cotton (`4:15`) · `04h` : ECO 40-60 (`3:50`)<br>`06h` : Sport (`1:35`) · `07h` : Duvet (`1:30`) · `08h` : Steam Refresh (`0:20`) · `09h` : Spin & Drain (`0:10`)<br>`0Ah` : Rinse & Spin (`0:55`) · `0Bh` : Rapid 30′ (`0:30`) · `0Ch` : 20°C (`1:50`)<br>`0Eh` : Wool (`1:25`) · `0Fh` : Delicates (`1:10`) · `10h` : Synthetics (`2:55` @ 40 °C)<br>*(Unused dial slots on this 14-program model correspond to `05h` = Bed Linen and `0Dh` = Silk on 16-program WINDY models, Tech Presentation p. 12.)* |
+| `B[10]` | `UI_MODE` | `R/W` | `02h` | **UI power / operational mode** *(verified in `507bf097`)*<br>`01h` : **Booting / Power-Off Standby** (persists for `30.8 s` after Power Off until `Cmd 0x5F`; ESPHome maps directly to `Off / Standby`)<br>`02h` : **Active ON** (menu, running, paused, and `End`) |
+
+---
+
+### 4.3 Command `0x20` — ACU RAM Write / Elapsed-Minute Register (`Node 0x01`, `LEN = 0x04`)
+
+Used by the UI board to write a 16-bit big-endian value to an ACU RAM address. In all observed captures, it writes the UI's elapsed-minute counter to ACU RAM **`0x2F9E..0x2F9F`**.
+
+* **Write (`UI → ACU`):** `A5 EE 01 20 04 | 9E 2F ELAP_HI ELAP_LO | CRC_HI CRC_LO` → `[Sr] 0x48(R)+ 5A!`
+
+#### Figure 4-4. Command `0x20` Payload Layout (`LEN = 0x04`)
+
+```text
+Byte   |      0       |      1       |        2        |        3        |
+-------+--------------+--------------+-----------------+-----------------+
+Field  | RAM_ADDR_LO  | RAM_ADDR_HI  |   ELAPSED_HI    |   ELAPSED_LO    |
+Access |    W-9Eh     |    W-2Fh     |     W-00h       |     W-00h       |
+```
+
+*LEGEND: `W` = Write-only (`UI → ACU`, echoed back on `Cmd 0x3F` reads of `0x2F94..0x2F9F`); address is little-endian (`0x2F9E`), value is big-endian.*
+
+#### Table 4-4. Command `0x20` Field Descriptions
+
+| Byte | Field | Type | Reset | Description |
+|---:|---|---|---|---|
+| `0:1` | `RAM_ADDR[15:0]` | `W` | `2F9Eh` | **Target ACU RAM address (`uint16 LE`)** — always `9E 2F` (`0x2F9E`, elapsed-minute field inside the 12-byte progress block). |
+| `2:3` | `ELAPSED[15:0]` | `W` | `0000h` | **UI elapsed-minute counter (`uint16 BE`, minutes)**<br>`0000h` : Pre-start reset written at boot/idle (`2×` at `+11.00 s`).<br>`0001h..FFFFh` : Incremented every `~60.75 s` (`60.708–60.789 s`) while running; display shows `max(1, nominal - elapsed)`. Also written **`~44 ms` after** any `Cmd 0x3F` adaptive jump (e.g., `00 08` at `+513.41 s` in `507bf097`) while preserving the UI's unbroken `~60.76 s` tick phase. |
+
+---
+
+### 4.4 Command `0x3F` — ACU Memory Range Read & Progress Block (`Node 0x01`)
+
+Reads an inclusive byte range `[START_ADDR .. END_ADDR]` from ACU memory (`reply LEN = END_ADDR - START_ADDR + 1`).
+
+* **Request (`UI → ACU`):** `A5 EE 01 3F 04 | START_LO START_HI END_LO END_HI | CRC_HI CRC_LO`
+* **Response (`ACU → UI`):** `5A A5 EE 01 3F [LEN] | DATA[0..LEN-1] | CRC_HI CRC_LO`
+
+#### Figure 4-5. Command `0x3F` Request Layout (`LEN = 0x04`)
+
+```text
+Byte   |      0       |      1       |      2       |      3       |
+-------+--------------+--------------+--------------+--------------+
+Field  |  START_LO    |  START_HI    |    END_LO    |    END_HI    |
+Access |     W        |     W        |     W        |     W        |
+```
+
+#### Table 4-5. Observed `Cmd 0x3F` Memory Ranges (`100%` CRC-Valid in `507bf097`)
+
+| Range (`LE` Request Bytes) | `LEN` | Request Frame | Verified Response Payload | Role |
+|---|---:|---|---|---|
+| `0x6012..0x6015` (`12 60 15 60`) | `0x04` | `A5 EE 01 3F 04 12 60 15 60 BF B4` | `19 E8 00 60` (`CRC: CF D6`) | Boot read #1 (`+9.34 s`, inside `0x6000` table referenced by `Cmd 0x49 +08..09`). |
+| `0x93D0..0x93D1` (`D0 93 D1 93`) | `0x02` | `A5 EE 01 3F 04 D0 93 D1 93 5E 96` | `E2 C0` (`CRC: D5 57`) | Boot read #2 (`+9.35 s`). |
+| `0x2F1A..0x2F1B` (`1A 2F 1B 2F`) | `0x02` | `A5 EE 01 3F 04 1A 2F 1B 2F 91 CF` | `2F 94` (`CRC: AF 2E`) | Progress-block pointer (`uint16 BE = 0x2F94`); read at boot and on every `S[3]` phase change. |
+| `0x2F94..0x2F9F` (`94 2F 9F 2F`) | `0x0C` | `A5 EE 01 3F 04 94 2F 9F 2F 39 F1` | 12-byte progress block `P[0..11]` | Cycle-progress & completed-step bitmask block (detailed below). |
+
+#### Figure 4-6. 12-Byte Cycle-Progress Block (`0x2F94..0x2F9F`, `P[0..11]`)
+
+```text
+Offset |    0    |    1    |   2  |   3  |    4    |  5  |  6  |  7  |  8  |  9  |    10    |    11    |
+RAM    |  2F94h  |  2F95h  | 2F96 | 2F97 |  2F98h  |2F99 |2F9A |2F9B |2F9C |2F9D |  2F9Eh   |  2F9Fh   |
+-------+---------+---------+------+------+---------+-----+-----+-----+-----+-----+----------+----------+
+Field  | STEP_MASK[15:0]   |  RESERVED   | PROG_ID |          RESERVED           |   ELAPSED_ECHO[15:0] |
+Access |     R-0000h       |   R-0000h   |  R-00h  |          R-00..00h          |      R/W-0000h       |
+```
+
+#### Figure 4-7. `STEP_MASK[15:0]` (`0x2F94..0x2F95`) Bit-Field Layout
+
+```text
+Bit    |  15 |  14 |  13 |  12 |  11 |  10 |   9 |   8 |
+-------+-----+-----+-----+-----+-----+-----+-----+-----+
+Field  |   RESERVED / HIGHER-PROGRAM STEP BITS [15:8]  |  (Rapid 30' uses bits 10:0 -> 0x07FF)
+Access |                    R-00h                      |
+-------+-----+-----+-----+-----+-----+-----+-----+-----+
+Bit    |   7 |   6 |   5 |   4 |   3 |   2 |   1 |   0 |
+-------+-----+-----+-----+-----+-----+-----+-----+-----+
+Field  | S7  | S6  | S5  | S4  | S3  | S2  | S1  | S0  |  (Spin & Drain 6-step ladder: bits 5:0)
+Access | R-0 | R-0 | R-0 | R-0 | R-0 | R-0 | R-0 | R-0 |
+```
+
+#### Table 4-6. 12-Byte Cycle-Progress Block Field Descriptions (`0x2F94..0x2F9F`)
+
+| Offset (RAM) | Field | Type | Reset | Description |
+|---|---|---|---|---|
+| `0:1` (`2F94h..2F95h`) | `STEP_MASK[15:0]` | `R` | `0000h` | **ACU completed-step bitmask (`uint16 BE`)**<br>Bits accumulate from LSB upward as internal ACU stages finish:<br>• **Spin & Drain (`09h`, full 6-bit ladder verified in `507bf097`):**<br>`0003h` (`S[3]=01h`, `E00`) → `0007h` (`S[3]=02h`, `E07`, holds `0:03`) → **`000Fh`** (`S[3]=03h`, `E07`, triggers **`0:03 → 0:02`** jump + `Cmd 0x20 = 00 08` `44 ms` later) → `001Fh` (`S[3]=04h`, `E10`, Coast Down) → `003Fh` (`End` / seen on next boot).<br>• **Rapid 30′ (`0Bh`, `L40675`):** **`07FFh`** (11 bits set, `E19`) triggers **`0:11 → 0:05`** jump. |
+| `2:3` (`2F96h..2F97h`) | `RESERVED` | `R` | `0000h` | Always `00 00` in all observed captures. |
+| `4` (`2F98h`) | `PROG_ID` | `R` | `00h` | **Active program ID** — mirrors `B[9]` (`09h` Spin & Drain, `0Bh` Rapid 30′). |
+| `5:9` (`2F99h..2F9Dh`) | `RESERVED` | `R` | `00h` | Always `00 00 00 00 00` in all observed captures. |
+| `10:11` (`2F9Eh..2F9Fh`) | `ELAPSED_ECHO[15:0]` | `R/W` | `0000h` | **Last UI-written `Cmd 0x20` elapsed minutes (`uint16 BE`)**<br>Echoes the value written by the UI via `Cmd 0x20` (e.g., `0007h` during `S[3]=02h/03h` reads before the UI writes `0008h` `44 ms` later; `0013h = 19` in Rapid 30′ `L40675`). |
+
+---
+
+### 4.5 Command `0x49` — Startup Identification Descriptor (`Node 0x00`, `LEN = 0x28`)
+
+Exchanged twice identically at power-on (`+9.33 s` and `+9.34 s` in `507bf097`) before any `Node 0x01` commands. Uses a **1-byte additive checksum (`SUM8 = sum(bytes) & 0xFF`)** rather than CRC-16.
+
+* **Request (`UI → ACU`, `7 B`):** `A5 EE 00 49 01 30 | 0D` (`sum = 0x20D & 0xFF = 0x0D`)
+* **Response (`ACU → UI`, `46 B`):** `5A A5 EE 00 49 28 | ID[0..39] | 13` (`sum & 0xFF = 0x13`)
+
+#### Figure 4-8. Verified 40-Byte Identification Payload (`507bf097` `L80`/`L81`)
+
+```text
+Offset | +0  +1  +2  +3  +4  +5  +6  +7  | Notes
+-------+---------------------------------+---------------------------------------------------------
+0x00   | E1  02  2D  35  01  10  00  00  | +03..+05 = 35 01 10 -> ACU FW2: 35.01.10 (BCD, verified)
+0x08   | 60  00  2E  CA  89  5C  40  00  | +08..+09 = 0x6000 (matches Cmd 0x3F 0x6012..0x6015 read)
+0x10   | 30  91  03  07  01  A7  00  00  | Unconfirmed descriptor bytes (+18..+20 = 03 07 01)
+0x18   | 00  00  31  94  27  F0  44  00  | Unconfirmed board / calibration descriptor
+0x20   | 00  00  00  00  A8  00  01  00  | Trailing flags; followed by SUM8 = 0x13
+```
+
+#### Table 4-7. Command `0x49` Payload Field Descriptions (`ID[0..39]`)
+
+| Offset | Field | Type | Observed Value | Description |
+|---:|---|---|---|---|
+| `+00..+02` | `HEADER_DESC` | `R` | `E1h 02h 2Dh` | Unconfirmed platform / protocol descriptor prefix. |
+| `+03..+05` | `ACU_FW2_BCD[2:0]` | `R` | `35h 01h 10h` | **ACU Main Application Firmware Version (`FW2`, packed BCD)** *(verified against ACU board label)*<br>Matches `HeT` ACU label **`FW2: 35.01.10`** byte-for-byte (`0x35.0x01.0x10`). Neither the ACU motor DSP version (`FW1: 8.3.13`) nor the UI board version (`FW1: 04.00.15`, I²C Master) appears in this reply. |
+| `+06..+07` | `RESERVED` | `R` | `00h 00h` | Observed zero. |
+| `+08..+09` | `SETTING_BASE[15:0]` | `R` | `6000h` | **Setting-file / parameter table base address (`uint16 BE`)** *(corroborated by boot sequence)*<br>Immediately followed by `Cmd 0x3F` boot read #1 at `0x6012..0x6015` (`19 E8 00 60`). |
+| `+10..+13` | `MEM_DESC[3:0]` | `R` | `2Eh CAh 89h 5Ch` | Unconfirmed memory / layout descriptors (`0x2ECA` is near the `0x2F1A`/`0x2F94` RAM progress block; `0x895C` is near the `0x93D0` boot read). |
+| `+14..+39` | `BOARD_EXT[25:0]` | `R` | `40h 00h ... 01h 00h` | Unconfirmed extended board, version (`+18..+20 = 03h 07h 01h`), and calibration fields. No ASCII model, part, or serial numbers are transmitted in `ID[0..39]`. |
+
+---
+
+### 4.6 Command `0x5F` — Power-Down / Bus Sleep Command (`Node 0x01`, `LEN = 0x02`)
+
+Sent once by the UI board `30.8 s` after Power Off (`B[7] = 0x03`, `B[10] = 0x01`), immediately before the I²C bus goes silent (`507bf097` `L2878`).
+
+* **Write (`UI → ACU`):** `A5 EE 01 5F 02 01 06 70 EE` → `[Sr] 0x48(R)+ 5A!`
+
+#### Figure 4-9. Command `0x5F` Payload Layout (`LEN = 0x02`)
+
+```text
+Byte   |      0      |      1      |
+-------+-------------+-------------+
+Field  |  SLEEP_SUB  |  SLEEP_ARG  |
+Access |    W-01h    |    W-06h    |
+```
+
+#### Table 4-8. Command `0x5F` Field Descriptions
+
+| Byte | Field | Type | Value | Description |
+|---:|---|---|---|---|
+| `0:1` | `SLEEP_CMD[1:0]` | `W` | `01h 06h` | Final UI → ACU sleep / bus-shutdown command. ESPHome immediately clears active cycle state to `Off / Standby` upon either `B[10] == 0x01` or `Cmd 0x5F`. |
+
+---
+
+### 4.7 Arcadia & WINDY Fault (`S[4]`) & Sub-Code (`S[5]`) Reference
+
+Extracted from the official Whirlpool Arcadia & WINDY Fault Table (`docs/reference/whirlpool-freshcare-windy-technical-presentation.pdf`, pp. 52–70). `S[4]` hex values follow the `Node 0x01` unsigned binary integer convention (`0x01`–`0x13` = `F01`–`F19`); live wire captures have only observed `S[4] = 0x00` on this healthy machine, so binary vs. BCD encoding for `>= F10` and the exact recoverable `h2o` (No Water) warning signal remain to be verified live.
+
+#### Table 4-9. Official Arcadia & WINDY Fault (`S[4]`) and Hex Sub-Code (`S[5]`) Table
+
+| Fault (`S[4]`) | Sub-Code (`S[5]`) | Cause / Description | Scope |
 |---|---|---|---|
-| Mixed | `0x01` | 1:00 | 60 |
-| White | `0x02` | 2:35 | 155 |
-| Cotton | `0x03` | 4:15 | 255 |
-| ECO 40-60 | `0x04` | 3:50 | 230 |
-| Sport | `0x06` | 1:35 | 95 |
-| Duvet | `0x07` | 1:30 | 90 |
-| Steam Refresh | `0x08` | 0:20 | 20 |
-| Spin & Drain | `0x09` | 0:10 | 10 |
-| Rinse & Spin | `0x0A` | 0:55 | 55 |
-| Rapid 30' | `0x0B` | 0:30 | 30 |
-| 20°C | `0x0C` | 1:50 | 110 |
-| Wool | `0x0E` | 1:25 | 85 |
-| Delicates | `0x0F` | 1:10 | 70 |
-| Synthetics | `0x10` | 2:55 | 175 |
+| **`F01`** (`01h`) | `01h` | Motor driving triac short circuit | Universal / CIM |
+| `F01` (`01h`) | `02h` | Motor driving triac in diode mode | Universal / CIM |
+| `F01` (`01h`) | `03h` | Motor feedback fault | Universal / CIM |
+| `F01` (`01h`) | `04h` | Motor relay contacts sticking (1 or 2 relays), BP triac open | Universal / CIM |
+| `F01` (`01h`) | `12h` | Wash heating element feedback fault | All |
+| `F01` (`01h`) | `14h` | Wash heater relay open / diverter relay stuck on drain pump / heater feedback shorted to Vdc | All |
+| `F01` (`01h`) | `21h` | Drain pump feedback fault | All |
+| `F01` (`01h`) | `23h` | Drain pump driving triac open | All |
+| `F01` (`01h`) | `24h` | Drain pump driving triac in diode mode | All |
+| `F01` (`01h`) | `31h` | Pressure switch full value off range | Status pressure switch |
+| `F01` (`01h`) | `32h` | Overflow value out of range | Status pressure switch |
+| `F01` (`01h`) | `33h` | Pressure switch empty and overflow signal present simultaneously | Status pressure switch |
+| `F01` (`01h`) | `41h` | Triac and dryer heating element relay open | Washer-Dryer |
+| `F01` (`01h`) | `42h` | Dryer heating element feedback fault | Washer-Dryer |
+| `F01` (`01h`) | `61h` | Dryer fan feedback fault | Washer-Dryer |
+| `F01` (`01h`) | `63h` | Dryer fan triac fault | Washer-Dryer |
+| `F01` (`01h`) | `64h` | Dryer fan triac in diode mode | Washer-Dryer |
+| `F01` (`01h`) | `81h` | Hardware overcurrent protection trip (inverter branch) | Inverter (CIM/BPM) |
+| `F01` (`01h`) | `82h` | Incorrect reading of offsets from inverter channel U | Inverter (CIM/BPM) |
+| `F01` (`01h`) | `83h` | Incorrect reading of offsets from inverter channel V | Inverter (CIM) |
+| `F01` (`01h`) | `84h` | Incorrect reading of offsets from inverter channel W | Inverter (CIM/BPM) |
+| `F01` (`01h`) | `85h` | Incorrect reading of offsets from inverter channel V | Inverter (BPM) |
+| `F01` (`01h`) | `86h` | Incorrect reading of offsets from inverter channel W | Inverter (BPM) |
+| `F01` (`01h`) | `87h` | Overcurrent protection for the motor | Inverter (BPM) |
+| `F01` (`01h`) | `91h` | Overcurrent protection on inverter channel U | Inverter (BPM) |
+| `F01` (`01h`) | `92h` | Overcurrent protection on inverter channel V | Inverter (BPM) |
+| `F01` (`01h`) | `93h` | Overcurrent protection on inverter channel W | Inverter (BPM) |
+| **`F02`** (`02h`) | `01h` | Motor tripped / not wired, motor relays sticking, tachogenerator open/short | Universal / CIM |
+| `F02` (`02h`) | `81h` | One motor phase disconnected during motor run | Inverter |
+| `F02` (`02h`) | `82h` | Overcurrent on one phase | Inverter |
+| `F02` (`02h`) | `83h` | Current reading below threshold on two measured phases | Inverter |
+| `F02` (`02h`) | `84h` | No switching at motor start | Inverter |
+| `F02` (`02h`) | `85h` | No tachogenerator signal with speed higher than distribution | Inverter |
+| `F02` (`02h`) | `86h` | One drum revolution not completed in 5 seconds | Inverter |
+| `F02` (`02h`) | `87h` | After 256 seconds motor stop not detected | Inverter |
+| `F02` (`02h`) | `88h` | High frequency noise on motor/tacho signal | Inverter |
+| `F02` (`02h`) | `89h` | Low frequency noise on motor/tacho signal | Inverter |
+| `F02` (`02h`) | `8Ah` | Motor overheating | Inverter |
+| **`F03`** (`03h`) | `01h` | NTC washing temperature sensor short circuit | All |
+| `F03` (`03h`) | `02h` | NTC washing temperature sensor open circuit | All |
+| **`F04`** (`04h`) | `01h` | Water leakage triggered the Aquastop sensor | Aquastop models |
+| **`F05`** (`05h`) | `01h` | Pressure switch empty not reached or drain pump jammed (filter/hose clogged) | All |
+| `F05` (`05h`) | `02h` | Linear pressure switch off range | Linear pressure switch |
+| `F05` (`05h`) | `03h` | Absence or off high range on linear pressure switch frequency reading | Linear pressure switch |
+| **`F06`** (`06h`) | `01h` | Door lock fails to close, PTC triac open, mains frequency / power signal fault | All |
+| `F06` (`06h`) | `02h` | Door lock fails to open / IMP door lock triac short or open circuit | All |
+| **`F07`** (`07h`) | `01h` | *(Warning)* Heating element not wired / heating timeout | All |
+| **`F08`** (`08h`) | `01h` | Wash heating element earth leakage / wash heater relay short circuit | All |
+| `F08` (`08h`) | `02h` | Wash heating element earth leakage / wash heater relay short circuit | All |
+| **`F09`** (`09h`) | `01h` | Setting File error detected by Main PCB | All |
+| `F09` (`09h`) | `02h` | Setting File error detected by User Interface PCB | All |
+| `F09` (`09h`) | `81h` | Current Induction Motor (CIM) area incorrect checksum | Inverter (CIM) |
+| `F09` (`09h`) | `82h` | Incorrect number of CIM parameters (mismatch with DSP firmware) | Inverter (CIM) |
+| `F09` (`09h`) | `83h` | Failure reading the setting file 5 times | All |
+| `F09` (`09h`) | `91h` | Setting File Safety parameters not correct | All |
+| `F09` (`09h`) | `92h` | Setting File Application parameters not correct | All |
+| `F09` (`09h`) | `93h` | Setting File Application parameters not correct | All |
+| `F09` (`09h`) | `A1h` | Setting File Safety table could not be read after 10 trials | All |
+| `F09` (`09h`) | `A2h` | Setting File Application table could not be read | All |
+| **`F11`** (`0Bh`) | `01h` | Pump not wired / triac short / diverter stuck on wash heater / feedback short to Vdc | All |
+| **`F12`** (`0Ch`) | `01h` | Communication error between power PCB (ACU) and interface PCB (UI) | All |
+| **`F13`** (`0Dh`) | `01h` | NTC dryer sensor open/short, fan motor jammed, condenser or blower clogged | Washer-Dryer |
+| `F13` (`0Dh`) | `02h` | NTC dryer sensor open circuit | Washer-Dryer |
+| **`F15`** (`0Fh`) | `01h` | Dryer heater / diverter relay / drain pump / prewash solenoid valve fault | Washer-Dryer / All |
+| `F15` (`0Fh`) | `02h` | Diverter relay sticking on dryer heater side / dryer heater ground fault | Washer-Dryer |
+| **`F16`** (`10h`) | `01h` | Drum lock triac open / drum lock feedback fault | Top-loader |
+| **`F18`** (`12h`) | `01h` | No UART communication between motor DSP and Main PCB | Inverter |
+| **`F19`** (`13h`) | `01h` | Fan motor not wired / triac short / switch relay sticking / feedback short to Vcc | Washer-Dryer |
 
-##### Synthetics preview by temperature
+> **Note on `h2o` (No Water Warning):** Per the Technical Presentation (p. 26) and Quick Guide (p. 4), when no pressure-switch variation is detected during water fill, the ACU retries 3 times, displays `h2o` with a 5 s beep, and enters Pause (`F01` is *not* No Water). Its exact wire representation awaits a live tap-closed capture.
 
-The panel readings paired with `logs/washing-machine-logs_temperature_sweep_time.txt`
-establish the following estimates for Synthetics (`B[9] = 0x10`) at 1200 RPM
-with rinse, Clean+, FreshCare+, and delay off. Returning to 40°C reproduced `2:55`.
+---
 
-| Temperature | I2C temperature code `B[0]` | Panel preview | Difference from 40°C |
+## 5. End-to-End Lifecycle & Validation Evidence
+
+### 5.1 How the UI Talks to the ACU and Vice Versa
+
+On the I²C bus, the **UI board is the master** and the **ACU is the slave at `0x48`**. The ACU never initiates an I²C transfer on its own and never transmits a direct "remaining minutes" value—instead, every exchange is driven by UI polls and writes:
+
+* **UI → ACU (commands, polling, and elapsed time):**
+  1. **Boot Handshake (`Cmd 0x49` + `Cmd 0x3F`):** On power-on, the UI reads the 40-byte `Node 0x00` identification descriptor (`0x49`) twice, reads boot memory ranges (`0x6012..0x6015`, `0x93D0..0x93D1`, `0x2F1A..0x2F1B`, `0x2F94..0x2F9F`), and resets `0x2F9E..0x2F9F` to `0x0000` via `Cmd 0x20`.
+  2. **Configuration & Action Triggers (`Cmd 0x61`, 11 B write):** Whenever the user turns the dial or changes options, the UI writes `B[0..10]`. Pressing Start (with door closed) transiently sends `B[7] = 0x02`; pressing Power Off transiently sends `B[7] = 0x03` and switches `B[10] = 0x01`.
+  3. **Continuous Polling (`Cmd 0x60` & `Cmd 0x62`, `~0.64 s` cadence):** The UI continuously polls ACU live status (`0x60`) and configuration loopback (`0x62`).
+  4. **Elapsed-Minute Counter (`Cmd 0x20`, every `~60.75 s` + `~44 ms` post-jump):** While running, the UI runs its own internal `~60.75 s` minute ticker, updates the 7-segment display to `max(1, nominal - elapsed)`, and writes `elapsed` to `0x2F9E..0x2F9F`.
+* **ACU → UI (hardware state, adaptive jumps, and cycle completion):**
+  1. **Live State & Phase Signaling (`Cmd 0x60`, 7 B read):** Reports door closed (`S[1] bit 3`), door locked (`S[1] bit 4`), startup flag (`S[1] bit 7`), active/paused/complete state (`S[2]`), current program-relative phase (`S[3]`), faults (`S[4..5]`), and NTC temperature (`S[6]`).
+  2. **Adaptive Remaining-Time Adjustments (`S[3]` + `Cmd 0x3F 0x2F94..0x2F9F` + `Cmd 0x20`):** When the ACU advances `S[3]`, the UI reads pointer `0x2F1A..0x2F1B` (`→ 0x2F94`) and the 12-byte progress block `0x2F94..0x2F9F`. Using `(program, step_bitmask)`, the UI immediately jumps the display and writes the jumped `elapsed` count to `0x2F9E` via `Cmd 0x20` within **`~44 ms`** (verified in `507bf097`: `0x000F` → `Cmd 0x20 = 00 08` `44 ms` later, then `00 09` `13.36 s` later on its unbroken `~60.76 s` tick cadence).
+  3. **Cycle End (`S[2] = 0x1F`) & Shutdown (`B[10] = 0x01` → `Cmd 0x5F`):** Once `elapsed >= nominal`, the UI holds `0:01` until `S[2] = 0x1F` (`End`), unlocks the door (`S[1] bit 4 = 0`), and chimes 3×. After Power Off (`B[7] = 0x03`, `B[10] = 0x01`), the bus cools down for `30.8 s` and terminates with `Cmd 0x5F`.
+
+```mermaid
+sequenceDiagram
+    participant UI as UI Board (I2C Master / Display)
+    participant ACU as ACU Main Board (I2C Slave 0x48)
+
+    Note over UI,ACU: 1. Power-On Handshake & Setup
+    UI->>ACU: Cmd 0x49 (Node 0x00, sum8): Identify (2x)
+    UI->>ACU: Cmd 0x3F: Read 0x6012..15, 0x93D0..D1, 0x2F1A..1B, 0x2F94..9F
+    UI->>ACU: Cmd 0x61 (W): program, temp, spin, options (B[7]=0x01, B[10]=0x02)
+    UI->>ACU: Cmd 0x20 (W): 9E 2F 00 00 (reset RAM 0x2F9E = 0)
+    UI->>ACU: Cmd 0x61 (W): Start trigger (B[7]=0x02)
+    ACU-->>UI: Cmd 0x60 (R): S[1] bit 4=1 (Locked), S[2]=prog, S[3]=0x00
+
+    Note over UI,ACU: 2. Regular Countdown (UI owns clock, ~60.75 s cadence)
+    loop Every ~60.75 s while running
+        UI->>UI: elapsed += 1; display = max(1, nominal - elapsed)
+        UI->>ACU: Cmd 0x20 (W): 9E 2F 00 [elapsed]
+        ACU-->>UI: 5A! (ACK)
+    end
+
+    Note over UI,ACU: 3. Adaptive Time Adjustment (ACU progress -> UI jump + 44 ms Cmd 0x20)
+    ACU-->>UI: Cmd 0x60 (R): S[3] advances to new phase
+    UI->>ACU: Cmd 0x3F (W): 1A 2F 1B 2F -> R: 2F 94 (pointer)
+    UI->>ACU: Cmd 0x3F (W): 94 2F 9F 2F (read 12-byte progress block)
+    ACU-->>UI: 0x2F94..95 = new step_bitmask, 0x2F98 = prog, 0x2F9E..9F = old elapsed
+    UI->>UI: Lookup(prog, step_bitmask) -> jump display & elapsed (keep 60.76 s phase)
+    UI->>ACU: +44 ms -> Cmd 0x20 (W): 9E 2F 00 [adjusted_elapsed]
+    UI->>ACU: Next 60.76 s tick -> Cmd 0x20 (W): 9E 2F 00 [adjusted_elapsed + 1]
+
+    Note over UI,ACU: 4. Completion, Door Unlock & Power Off
+    ACU-->>UI: Cmd 0x60 (R): S[2]=0x1F, S[3]=prog -> UI shows "End"
+    ACU-->>UI: Cmd 0x60 (R): S[1] bit 4=0 -> Red lock OFF + 3 chimes
+    UI->>ACU: Cmd 0x61 (W): Power Off (B[7]=0x03, B[10]=0x01)
+    Note over UI,ACU: 30.8 s standby polling (B[10]=0x01)
+    UI->>ACU: Cmd 0x5F (W): 01 06 (final bus sleep)
+```
+
+*(Note: Downward adaptive jumps via `0x2F94..0x2F95` + immediate `44 ms` `Cmd 0x20` write are fully verified. Whether mid-cycle time **increases**—such as unbalanced-load or extra-rinse extensions on longer wash programs—decrement `0x2F9E` directly or use another byte in `0x2F94..0x2F9F` remains to be confirmed with a continuous wash capture.)*
+
+---
+
+### 5.2 Temperature Decoding Evidence and Validation
+
+The local capture `logs/washing-machine-logs_temperature_sweep.txt` contains 14 CRC-valid configuration frames for Synthetics (`B[9] = 0x10`). Their temperature sequence is `0x04 -> 0x03 -> 0x02 -> 0x01 -> 0x06 -> 0x05 -> 0x04`. The operator observed `40 -> 30 -> 20 -> -- -> 60 -> 50 -> 40` on the panel. These observations establish `B[0]` values `0x01` through `0x06`. The Cold selection also appears in a valid `0x61` frame. Both `0x61` and `0x62` configuration frames update this register.
+
+The operator has since validated the temperature sweep on the updated firmware, including `0x07 = 70°C` and `0x08 = 90°C`. These assignments are recorded as operator-confirmed, and unrecognized codes are shown in hexadecimal.
+
+---
+
+### 5.3 Nominal Program Durations & Synthetics Temperature Preview
+
+The firmware's local base-duration table (`compute_nominal_minutes`) uses these operator-supplied preview times (with Rinse and Clean+ adjustments applied on top):
+
+| Program | I²C `B[9]` | Base Duration | Minutes |
+|---|---|---|---:|
+| Mixed | `0x01` | `1:00` | `60` |
+| White | `0x02` | `2:35` | `155` |
+| Cotton | `0x03` | `4:15` | `255` |
+| ECO 40-60 | `0x04` | `3:50` | `230` |
+| Sport | `0x06` | `1:35` | `95` |
+| Duvet | `0x07` | `1:30` | `90` |
+| Steam Refresh | `0x08` | `0:20` | `20` |
+| Spin & Drain | `0x09` | `0:10` | `10` |
+| Rinse & Spin | `0x0A` | `0:55` | `55` |
+| Rapid 30′ | `0x0B` | `0:30` | `30` |
+| 20°C | `0x0C` | `1:50` | `110` |
+| Wool | `0x0E` | `1:25` | `85` |
+| Delicates | `0x0F` | `1:10` | `70` |
+| Synthetics | `0x10` | `2:55` | `175` |
+
+#### Synthetics Preview by Temperature (`logs/washing-machine-logs_temperature_sweep_time.txt`)
+
+Measured on Synthetics (`B[9] = 0x10`) at `1200 RPM` with Rinse, Clean+, FreshCare+, and Start Delay off across 44 CRC-valid configuration responses:
+
+| Temperature | I²C `B[0]` | Panel Preview | Difference from 40°C |
 |---|---|---|---|
-| Cold | `0x01` | 2:40 | −15 min |
-| 20°C | `0x02` | 2:45 | −10 min |
-| 30°C | `0x03` | 2:50 | −5 min |
-| 40°C | `0x04` | 2:55 | 0 min |
-| 50°C | `0x05` | 3:00 | +5 min |
-| 60°C | `0x06` | 3:10 | +15 min |
+| Cold | `0x01` | `2:40` | `−15 min` |
+| 20°C | `0x02` | `2:45` | `−10 min` |
+| 30°C | `0x03` | `2:50` | `−5 min` |
+| 40°C | `0x04` | `2:55` | `0 min` |
+| 50°C | `0x05` | `3:00` | `+5 min` |
+| 60°C | `0x06` | `3:10` | `+15 min` |
 
-Across 44 CRC-valid configuration responses, only `B[0]` varies. All 31
-recovered status responses are identical. The trace contains no recovered
-auxiliary command frames. The pre-update ESPHome estimate stays at `2:55`
-throughout the sweep.
+---
 
-The firmware selects the measured base estimate using the received program
-and temperature codes. Synthetics uses `2:55` for temperatures outside the
-measured range. Existing option adjustments apply on top of the base estimate.
-Their accuracy in combination with temperature changes, and the accuracy of
-the countdown during a running cycle, need separate panel validation.
+### 5.4 Spin Decoding Evidence and Cross-Program Matrix
 
-#### Spin decoding evidence and validation
+The Synthetics panel sweep in `logs/washing-machine-logs_spin_sweep.txt` contains 23 CRC-valid configuration responses establishing `B[1]` values `0x01` through `0x08` (`0` to `1200 RPM`). The operator has confirmed that the corrected spin readings match the panel on every program:
 
-The Synthetics panel sweep in the local capture
-`logs/washing-machine-logs_spin_sweep.txt` contains 23 CRC-valid configuration
-responses. Combined with the operator's panel observations, these establish the
-`B[1]` enumeration above, including 700, 600, 500, and 400 RPM. The earlier
-interpretations of `0x02` through `0x05` were incorrect. The original Git revision
-already contained those assignments, with no independent panel evidence for them.
-
-The decoder reads `B[1]` from CRC-valid `0x61` or `0x62` frames whose payload
-length is `0x0B`. A one-byte poll request does not supply a selected speed.
-Normal and one-bit-recovered byte streams are both scanned because a valid poll
-can precede a shifted response in the same transaction. Unknown speed codes are
-reported in hexadecimal. `0x03` is verified as 500 RPM on Synthetics. Evidence
-for a separate Rinse Hold representation remains open.
-
-The operator has confirmed that the corrected spin readings match the panel on
-every program. This matrix records that reported completion. Archived packet
-excerpts cover the original Synthetics sweep. Program IDs below remain the
-current firmware interpretations.
-
-| Program | I2C program ID `B[9]` | Panel/ESPHome sweep | Evidence provenance |
+| Program | I²C `B[9]` | Panel / ESPHome Sweep | Evidence Provenance |
 |---|---|---|---|
 | Mixed | `0x01` | Passed | Operator report |
 | White | `0x02` | Passed | Operator report |
@@ -172,115 +538,21 @@ current firmware interpretations.
 | Sport | `0x06` | Passed | Operator report |
 | Duvet | `0x07` | Passed | Operator report |
 | Steam Refresh | `0x08` | Passed | Operator report |
-| Spin & Drain | `0x09` | Passed | Operator report |
+| Spin & Drain | `0x09` | Passed | Operator report & `507bf097` video-synced capture |
 | Rinse & Spin | `0x0A` | Passed | Operator report |
-| Rapid 30' | `0x0B` | Passed | Operator report |
+| Rapid 30′ | `0x0B` | Passed | Operator report |
 | 20°C | `0x0C` | Passed | Operator report |
 | Wool | `0x0E` | Passed | Operator report |
 | Delicates | `0x0F` | Passed | Operator report |
-| Synthetics | `0x10` | Passed | Operator report and initial packet fixtures |
+| Synthetics | `0x10` | Passed | Operator report & packet fixtures |
 
-For future regression runs, record each program's initial displayed spin, sweep every
-available setting back to the initial setting, and repeat once. Record a baseline
-for fixed-speed and spin-unavailable programs. Retain the actual program ID,
-panel value, CRC-valid frame, speed byte, ESPHome value, image or observation
-reference, and match/mismatch verdict for every setting. Keep detailed captures
-under ignored `tmp/sessions/` and summarize coverage in this matrix.
+---
 
-Any unexplained mismatch keeps cross-program verification pending. If one code
-repeatedly corresponds to different displayed speeds, capture the program and
-variant fields before introducing context-dependent decoding. Only meanings
-supported by panel and packet evidence should be added.
+### 5.5 Mixed Run Video Comparison (Historical Reference)
 
-### C. Command `0x20` & Command `0x3F` (Shared-RAM Remaining-Time & Progress Architecture)
+Targeted frames from `photos/washing-machine-logs_program_run.mkv` aligned approximately with the local log clock (no wall clock in frame):
 
-Synchronized video + I²C captures of **Spin & Drain** (`10 min`) and **Rapid 30′** (`30 min`) prove that neither `0x60` nor `0x62` carries a remaining-time field (identical CRC-valid `0x60`/`0x62` payloads repeat across all 10 displayed minutes on Spin & Drain). Instead, remaining time is coordinated through a **12-byte ACU RAM block at `0x2F94..0x2F9F`** using two complementary commands:
-
-#### 1. Command `0x20` — UI → ACU Elapsed-Minute Write (`0x2F9E..0x2F9F`)
-
-* **Format (`UI -> ACU`):** `A5 EE 01 20 04 9E 2F [HI] [LO] [CRC_HI] [CRC_LO]` followed by single-byte ACU ACK (`[Sr] 0x48(R)+ 5A!`).
-* **Verified behavior:**
-  * Before cycle start, the UI writes `9E 2F 00 00` to reset ACU RAM `0x2F9E..0x2F9F` to `0`.
-  * While running, the **UI** runs an internal phase-locked **`~60.76 s`** minute ticker (`60.765 s ± 0.032 s` across all 9 Spin & Drain intervals). On each tick, the UI increments its elapsed-minute counter, updates the 7-segment display to **`max(1, nominal - elapsed)`** (holding `0:01` once `elapsed >= nominal` until `0x60 S[2] = 0x1F`), and writes the new elapsed count to `0x2F9E..0x2F9F` via `Cmd 0x20`.
-  * Because the UI owns this counter, any adaptive jump recomputed by the UI after a `Cmd 0x3F` read propagates straight into the very next `60.76 s` `Cmd 0x20` write (e.g., on Spin & Drain, after jumping `0:03 -> 0:02` at `19:56:21`, the UI skipped `00 08` and wrote `9E 2F 00 09` `13.3 s` later at `19:56:34`, right on its unbroken `60.76 s` tick cadence!).
-* **Firmware tracking:** ESPHome starts from the program's nominal preview duration, preserves the running clock across the startup lock-off gap (`S[2] != 0x00/0x1F/0x20 && S[3] == 0x00`) and across pauses (`S[2] == 0x20`), uses the measured `60.76 s` tick cadence as fallback, and **bidirectionally anchors** `remaining_minutes = max(1, nominal - elapsed)` and the sub-minute tick phase whenever any CRC-valid in-cycle `Cmd 0x20` (`elapsed > 0`) arrives. When `S[2] == 0x1F`, ESPHome transitions to `Complete` / `Complete / End` (`0:00`).
-
-#### 2. Command `0x3F` — UI ↔ ACU Memory Range Reads (`0x6012..0x6015`, `0x2F1A..0x2F1B`, `0x2F94..0x2F9F`)
-
-* **Request (`UI -> ACU`):** `A5 EE 01 3F 04 [START_LO] [START_HI] [END_LO] [END_HI] [CRC_HI] [CRC_LO]` (little-endian inclusive start/end addresses; reply length = `END - START + 1`).
-* **Observed address ranges:**
-  1. **Boot read `0x6012..0x6015` (4 bytes):** `A5 EE 01 3F 04 12 60 15 60 BF B4` — newly discovered CRC-valid read at power-on (`Spin & Drain L331`). Reply suffered mid-frame bit-slip and awaits a clean boot capture.
-  2. **Progress-block pointer `0x2F1A..0x2F1B` (2 bytes):** `A5 EE 01 3F 04 1A 2F 1B 2F 91 CF` → CRC-valid reply `A5 EE 01 3F 02 2F 94 AF 2E` (big-endian pointer `0x2F94`). Read at boot and immediately whenever `0x60 S[3]` changes phase.
-  3. **12-byte Cycle-Progress Block `0x2F94..0x2F9F`:** `A5 EE 01 3F 04 94 2F 9F 2F 39 F1` → 12-byte reply `A5 EE 01 3F 0C | P[0..11] | CRC`:
-
-| Offset | ACU RAM | Field | Verified Values & Role |
-|---:|---|---|---|
-| `0..1` | `0x2F94..0x2F95` | **Completed-Step Bitmask** (`uint16 BE`) | Set by ACU as internal steps complete. Spin & Drain: `0x0007` at `S[3]=0x02` (holds `0:03`) -> **`0x000F`** at `S[3]=0x03` (UI immediately drops **`0:03 -> 0:02`**). Rapid 30′ (`L40675`, CRC-valid `A5 EE 01 3F 0C 07 FF 00 00 0B 00 00 00 00 00 00 13 6E 1C`): **`0x07FF`** (11 steps) triggers immediate **`0:11 -> 0:05`** jump! |
-| `2..3` | `0x2F96..0x2F97` | Reserved / Zero | `00 00` in all observed captures. |
-| `4` | `0x2F98` | **Active Program ID** | Mirrors `B[9]` (`0x09` Spin & Drain, `0x0B` Rapid 30′). |
-| `5..9` | `0x2F99..0x2F9D` | Reserved / Zero | `00 00 00 00 00` in all observed captures. |
-| `10..11` | `0x2F9E..0x2F9F` | **Elapsed-Minute Echo** (`uint16 BE`) | Echoes the **last UI-written `Cmd 0x20` value** (`0x0007` in both Spin & Drain `S[3]=0x02/0x03` reads; `0x0013` = `19` in Rapid 30′ `L40675` right before the UI jumped `0:11 -> 0:05`). Proves the ACU does not write remaining minutes directly; the UI recalculates remaining time locally from `(program, step_bitmask)` and preserves its `60.76 s` tick phase. |
-
-* **Firmware decoding:** ESPHome decodes CRC-valid 12-byte `0x3F` replies into the diagnostic entity `ACU Step Bitmask (Cmd 0x3F)` (`0xMMMM (Pxx, Eyy)`) for cross-program mapping and applies verified instant adaptive jumps (`Spin & Drain 0x000F -> 2 min`, `Rapid 30' 0x07FF -> 5 min`) while preserving sub-minute tick phase.
-
-#### 3. How the UI Talks to the ACU and Vice Versa (End-to-End Lifecycle)
-
-On the I²C bus, the **UI board is the master** and the **ACU is the slave at `0x48`**. The ACU never initiates an I²C transfer on its own and never transmits a direct "remaining minutes" value—instead, every exchange is driven by UI polls and writes:
-
-* **UI → ACU (commands, polling, and elapsed time):**
-  1. **Configuration & Start (`Cmd 0x61`, 11B write):** Whenever the user turns the dial or changes options, the UI writes the 11-byte configuration frame (`B[0..10]`). Pressing Start transiently sends `B[7] = 0x02` (`0x01` while idle).
-  2. **Continuous Polling (`Cmd 0x60` & `Cmd 0x62`, ~`0.64 s` cadence):** The UI continuously polls ACU live status (`0x60`) and configuration loopback (`0x62`) with write-then-repeated-start-read transactions.
-  3. **Elapsed-Minute Counter (`Cmd 0x20`, every `~60.76 s`):** Before Start, the UI resets ACU RAM `0x2F9E..0x2F9F` to `0x0000`. While running, the UI runs its own internal `~60.76 s` minute ticker, updates the 7-segment display to `max(1, nominal - elapsed)`, and writes the updated `elapsed` count back into ACU RAM `0x2F9E..0x2F9F` (`A5 EE 01 20 04 9E 2F [HI] [LO] [CRC]` → ACU replies `5A!`).
-* **ACU → UI (hardware state, adaptive jumps, and cycle completion):**
-  1. **Live State & Phase Signaling (`Cmd 0x60`, 7B read):** The ACU reports door closed (`S[1] bit 3`), door locked (`S[1] bit 4`), active/paused/complete state (`S[2] = <prog>`, `0x20`, or `0x1F`), current program-relative phase (`S[3]`), faults (`S[4..5]`), and NTC temperature (`S[6]`).
-  2. **Adaptive Remaining-Time Adjustments (`Cmd 0x60 S[3]` + `Cmd 0x3F 0x2F94..0x2F9F`):** When the ACU finishes an internal stage faster (or differently) than nominal, it updates its **completed-step bitmask** in ACU RAM `0x2F94..0x2F95` and advances `0x60 S[3]`. Seeing `S[3]` change, the UI reads pointer `0x2F1A..0x2F1B` (`→ 0x2F94`) and fetches the 12-byte progress block `0x2F94..0x2F9F`. Inside that block, `0x2F9E..0x2F9F` still echoes the **old** elapsed value the UI wrote earlier—only the step bitmask `0x2F94..0x2F95` changed. The UI looks up `(program, step_bitmask)` in its own internal table, immediately jumps the 7-segment display (e.g., Spin & Drain `0x000F → 0:02`; Rapid 30′ `0x07FF → 0:05`) and adjusts its internal `elapsed` counter **without** resetting its `60.76 s` tick phase. On the very next `60.76 s` tick, the UI writes its jumped `elapsed` count back to the ACU via `Cmd 0x20` (e.g., Spin & Drain skipped `00 08` and wrote `00 09` `13.3 s` after the jump).
-  3. **Cycle End (`Cmd 0x60 S[2] = 0x1F`):** Once `elapsed >= nominal`, the UI holds `0:01` until the ACU sets `S[2] = 0x1F` (and reverts `S[3]` to `<prog>`), signaling the UI to display `End`, sound the completion beeps, and wait for `S[1] bit 4` to clear as the door unlocks.
-
-```mermaid
-sequenceDiagram
-    participant UI as UI Board (I2C Master / Display)
-    participant ACU as ACU Main Board (I2C Slave 0x48)
-
-    Note over UI,ACU: 1. Setup & Cycle Start
-    UI->>ACU: Cmd 0x61 (W): program, temp, spin, options (B[7]=0x01)
-    UI->>ACU: Cmd 0x20 (W): 9E 2F 00 00 (reset RAM 0x2F9E = 0)
-    UI->>ACU: Cmd 0x61 (W): Start trigger (B[7]=0x02)
-    ACU-->>UI: Cmd 0x60 (R): S[1] bit 4=1 (Locked), S[2]=prog, S[3]=0x00
-
-    Note over UI,ACU: 2. Regular Countdown (UI owns clock, ~60.76 s cadence)
-    loop Every ~60.76 s while running
-        UI->>UI: elapsed += 1; display = max(1, nominal - elapsed)
-        UI->>ACU: Cmd 0x20 (W): 9E 2F 00 [elapsed]
-        ACU-->>UI: 5A! (ACK)
-    end
-
-    Note over UI,ACU: 3. Adaptive Time Adjustment (ACU signals progress -> UI recalculates)
-    ACU-->>UI: Cmd 0x60 (R): S[3] advances to new phase
-    UI->>ACU: Cmd 0x3F (W): 1A 2F 1B 2F -> R: 2F 94 (pointer)
-    UI->>ACU: Cmd 0x3F (W): 94 2F 9F 2F (read 12-byte progress block)
-    ACU-->>UI: 0x2F94..95 = new step_bitmask, 0x2F98 = prog, 0x2F9E..9F = old elapsed
-    UI->>UI: Lookup(prog, step_bitmask) -> jump display & internal elapsed (keep 60.76 s phase)
-    UI->>ACU: Next 60.76 s tick -> Cmd 0x20 (W): 9E 2F 00 [adjusted_elapsed + 1]
-
-    Note over UI,ACU: 4. Completion & Door Unlock
-    ACU-->>UI: Cmd 0x60 (R): S[2]=0x1F, S[3]=prog -> UI shows "End"
-    ACU-->>UI: Cmd 0x60 (R): S[1] bit 4=0 -> Red lock icon OFF
-```
-
-*(Note: Downward adaptive jumps via `0x2F94..0x2F95` + `Cmd 0x20` are fully verified. Whether mid-cycle time **increases**—such as unbalanced-load or extra-rinse extensions on longer wash programs—decrement `0x2F9E` directly or use another byte in `0x2F94..0x2F9F` remains to be confirmed with a continuous wash capture.)*
-
-### D. Command `0x49` (Startup Identification / Handshake on Node `0x00`)
-
-At power-on (`Spin & Drain L327`), the UI queries node `0x00` with `A5 EE 00 49 01 30 0D` and receives a 40-byte reply (`A5 EE 00 49 28 ...`) twice in succession. Under the expanded 520-character raw log buffer, the full 40-byte payload was captured without truncation for the first time, though a late-frame bit-slip prevented CRC verification; a clean CRC-valid capture is pending with the relaxed `handle_scl_rise` ISR fix.
-
-#### Mixed run video comparison (historical reference)
-
-Targeted frames from `photos/washing-machine-logs_program_run.mkv` were aligned
-approximately with the local log clock using the recording's file timestamps.
-The file span and video duration agree to about one second. The camera has no
-visible wall clock, so the log times below are approximate.
-
-| Video position | Approximate local time | Panel | Recovered phase near this time |
+| Video Position | Approximate Local Time | Panel | Recovered `S[3]` Phase |
 |---|---|---|---|
 | `11:40` | `22:23:41` | Main Wash, `0:29` | `0x04` |
 | `15:00` | `22:27:01` | Main Wash, `0:26` | `0x05` |
@@ -290,28 +562,17 @@ visible wall clock, so the log times below are approximate.
 | `20:41.5` | `22:32:43` | Rinse, `0:24` | Log gap |
 | `32:54` | `22:44:55` | Rinse, `0:14` | `0x0B` |
 
-The panel's three-minute increase occurred well inside the dashboard log gap.
-The captured `0x3F` exchange near `22:25:00` was about 7 minutes 42 seconds
-earlier, with the Main Wash indicator still lit. The two observed Main Wash
-phase codes and the later Rinse phase code show that a panel stage can span
-multiple internal codes. The exact Rinse entry code and `(program, step_mask)`
-entry for Mixed remain to be recorded continuously.
-
 ---
 
-## 4\. Opens (Unknowns, Unmapped Bits, & Future Research)
+## 6. Open Items & Future Research
 
-While core telemetry, state flags (`S[1]` Bit 4 door lock, `S[2] = 0x1F` cycle completion), program/temperature/spin decoding, Start trigger (`0x61 B[7]`), and the remaining-time shared-RAM architecture (`0x20` + `0x3F 0x2F94..0x2F9F`) are now established, the following items remain open for future captures:
+While core telemetry, state flags (`S[1]`), cycle completion (`S[2]=0x1F`), power-off standby (`B[7]=0x03`, `B[10]=0x01`, `Cmd 0x5F`), boot identification (`Cmd 0x49` `sum8`), boot `0x3F` reads, and the remaining-time shared-RAM architecture (`Cmd 0x20` + `Cmd 0x3F`) are established, four items remain open for future captures:
 
-1. **Cross-Program `(Program, 0x2F94 Step Bitmask)` & Preview-Duration Tables:**
-   * *Status:* The runtime remaining-time mechanism (`Cmd 0x20` every `~60.76 s` + `Cmd 0x3F` `0x2F94..0x2F95` step bitmask) is solved and automatically corrects ESPHome within at most one minute on any program via `Cmd 0x20`. However, instantaneous adaptive jump mappings in `0x2F94..0x2F95` are only verified for `Spin & Drain` (`0x000F -> 2 min`) and `Rapid 30'` (`0x07FF -> 5 min`), and temperature-dependent preview durations are only mapped for `Synthetics` (`0x10`).
-   * *Resolution Path:* Use the new `ACU Step Bitmask (Cmd 0x3F)` diagnostic sensor alongside sparse video captures on Mixed, Cotton, ECO 40-60, and Rinse & Spin to populate remaining `(program, step_mask)` jump entries and temperature-preview tables.
-2. **Clean Boot Payloads (`0x3F 0x6012..0x6015` and `0x49` Node `0x00`):**
-   * *Status:* Both the newly discovered boot read `0x3F 12 60 15 60` (`L331`) and the full 40-byte `0x49` startup reply (`L327`) had mid/tail bit-slips prior to the `handle_scl_rise` ISR fix.
-   * *Resolution Path:* Record a short power-on capture with the updated ISR to obtain CRC-valid replies and decode their payload fields.
-3. **Additional Option Byte `B[8]` & Extended Option Combinations:**
-   * *Status:* `B[7]` is now verified as the Start trigger (`0x01 -> 0x02` in `0x61`). `B[8]` remained `0x01` in all captures so far; any rare option flags (e.g., Prewash or Rinse Hold on other models/programs) remain to be isolated.
-4. **Advanced ACU Diagnostic Sub-Codes (`S[5]`):**
-   * *Status:* Major error codes (`F01`–`F18`) in `S[4]` are decoded, but manufacturer diagnostic sub-codes in `S[5]` lack a full cross-reference.
-5. **Multi-Stage Wash `S[3]` Phase Codes Beyond `0x03`:**
+1. **Per-Program Preview Duration Tables, `Start Delay` `B[5]` Sweep & Upward Mid-Cycle Jumps:**
+   * *Status:* `Cmd 0x20` automatically tracks downward adaptive jumps within `~44 ms` on any program. Temperature-dependent preview durations are only measured for `Synthetics` (`0x10`), `B[5]` half-hour/hour hex codes (`0x02..0x23`) await a live click-sweep capture, and mid-cycle time *increases* (e.g., `+3 min` on Mixed) await a continuous 100%-CRC wet-wash capture.
+2. **Additional Option Byte `B[8]` & Extended Option Combinations:**
+   * *Status:* `B[8]` remained `0x01` in all captures so far; any rare option flags (e.g., Prewash or Rinse Hold on other models/programs) remain to be isolated.
+3. **Live Verification of `h2o` (No Water) & `>= F10` Wire Encoding (`S[4]`/`S[5]`):**
+   * *Status:* All 68 official Arcadia & WINDY `(F01–F19, Sub-Code)` entries are now documented in [Table 4-9](#table-4-9-official-arcadia--windy-fault-s4-and-hex-sub-code-s5-table) and decoded in firmware. Live wire confirmation of the recoverable `h2o` (No Water) warning and binary `uint8` vs. BCD encoding for `>= F10` remains open.
+4. **Multi-Stage Wash `S[3]` Phase Codes Beyond `0x03`:**
    * *Status:* Spin & Drain (`0x09`) phases `0x00`–`0x04` and cross-program completion (`S[2] = 0x1F`) are verified. On multi-stage wash programs (e.g., Mixed), `S[3]` codes `0x04`, `0x05`, and `0x0B` were observed before and after a dashboard gap and still need continuous panel-aligned verification.
