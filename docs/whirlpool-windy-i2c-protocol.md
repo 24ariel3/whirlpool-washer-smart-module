@@ -455,7 +455,7 @@ sequenceDiagram
 
     Note over UI,ACU: 2. Regular Countdown (UI owns clock, ~60.75 s cadence)
     loop Every ~60.75 s while running
-        UI->>UI: elapsed += 1; display = max(1, nominal - elapsed)
+        UI->>UI: elapsed += 1, display = max(1, nominal - elapsed)
         UI->>ACU: Cmd 0x20 (W): 9E 2F 00 [elapsed]
         ACU-->>UI: 5A! (ACK)
     end
