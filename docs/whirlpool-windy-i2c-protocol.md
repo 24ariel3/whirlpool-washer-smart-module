@@ -5,7 +5,7 @@
 This document details the reverse-engineered I²C protocol used for inter-board communication between the **User Interface (UI) board** (I²C Master, NXP/Freescale `MCF51AG96` microcontroller) and the **Main Appliance Control Unit (ACU)** (I²C Slave at 7-bit address `0x48`, Renesas `RX130` microcontroller) on Whirlpool WINDY platform washing machines (e.g., 8 kg Inverter models such as `FFB 8248 BV IL`).
 
 * **Bus Topology:** Single-master (`UI`) / single-slave (`ACU @ 0x48`) I²C bus tapped passively via an ESP32 (`GPIO34` = SCL, `GPIO35` = SDA, high-impedance inputs with `2.2 kΩ` series + `15 pF` shunt RC damping) powered from the main board's `C46 '+'` (`12.7 V–13.5 V`) DC rail through a Mini560 `5 V` buck converter.
-* **Bus Timing & Physical Quirks:** Direct `GPIO_IN1_REG` waveform captures (sessions `20261121T182359Z-2318e2b2` and `21:01:01` `cap #1`/`#2`) show a `~47 kHz` I²C bus (`t_HI ≈ 10.84 µs` median, `t_LO ≈ 10.14 µs` median, ACU inter-byte **clock-stretching** up to `~1.89 ms`) with `~23–32%` of `SCL` falling edges exhibiting a `~0.16 µs` LOW dip followed by a `0.34–1.50 µs` HIGH bounce (`0` pulses in `1.5–4.0 µs`, `100%` of real clock pulses `> 4 µs`). Furthermore, per-edge GPIO ISRs on ESP32 fail for three proven reasons: (1) **Core-1 `portENTER_CRITICAL()` interrupt stalls of `8–20+ µs`** mask Level 1–3 interrupts (`XCHAL_EXCM_LEVEL = 3`), proven directly by `scl_min` tracking ISR debounce 1:1 (`12.2 µs` at `0.70 µs` debounce → `14.0 µs` at `2.50 µs`, sessions `c5e405eb` & `02e450a0`); (2) **ESP32 Silicon Errata `[GPIO-3.14]`** on the shared `GPIO_STATUS1_REG` bank (`GPIO34`/`GPIO35`); and (3) **falling-edge bounces** latching spurious `POSEDGE` triggers. To eliminate all three completely in software, the firmware uses a **`START`-triggered debounced burst-polling Core-1 IRAM Level-3 ISR**: while idle (`1,1`) only `GPIO35 (SDA)` is armed (`GPIO_INTR_LOW_LEVEL`, `GPIO34` disabled; powered-off `0,0` sleeps on `GPIO34 = HIGH_LEVEL`, `GPIO35 = DISABLE` with zero interrupts). Upon confirmed `START` (including a `100 µs` rescue for delayed `START` entries), the ISR disables both GPIO triggers and tight-polls `GPIO_IN1_REG` for the entire `~6–9 ms` transaction (`25 ms` IWDT safety cap, `3.0 ms` stuck-low power-off exit, `400 µs` idle exit) with a continuous `2.00 µs` (`480`-cycle) `SCL` glitch filter (dead-center in the empty `1.5–4.0 µs` gap) and `0.50 µs` (`120`-cycle) `SDA` debounce, pushing tokens into a `2048`-entry atomic ring buffer drained every `10 ms`, with per-segment `0..8`-bit alignment recovery (preserving non-`0x48` first tokens on delayed-`START` entries), change-only template-sensor publishing, and `I2C Sniffer Diagnostics` telemetry (`Reset I2C Diagnostics`). Verified at `100.00%` CRC OK across both menu sweeps (`918/918` in `ec990d35`) and a full 1200-RPM Spin & Drain cycle (`4,864/4,864` CRC OK, `0` bad, `0` overflows, `2,392/2,392` wire transactions decoded in `20261122T104425Z-507bf097`).
+* **Bus Timing & Physical Quirks:** Direct `GPIO_IN1_REG` waveform captures (sessions `20261121T182359Z-2318e2b2` and `21:01:01` `cap #1`/`#2`) show a `~47 kHz` I²C bus (`t_HI ≈ 10.84 µs` median, `t_LO ≈ 10.14 µs` median, ACU inter-byte **clock-stretching** up to `~1.89 ms`) with `~23–32%` of `SCL` falling edges exhibiting a `~0.16 µs` LOW dip followed by a `0.34–1.50 µs` HIGH bounce (`0` pulses in `1.5–4.0 µs`, `100%` of real clock pulses `> 4 µs`). Furthermore, per-edge GPIO ISRs on ESP32 fail for three proven reasons: (1) **Core-1 `portENTER_CRITICAL()` interrupt stalls of `8–20+ µs`** mask Level 1–3 interrupts (`XCHAL_EXCM_LEVEL = 3`), proven directly by `scl_min` tracking ISR debounce 1:1 (`12.2 µs` at `0.70 µs` debounce → `14.0 µs` at `2.50 µs`, sessions `c5e405eb` & `02e450a0`); (2) **ESP32 Silicon Errata `[GPIO-3.14]`** on the shared `GPIO_STATUS1_REG` bank (`GPIO34`/`GPIO35`); and (3) **falling-edge bounces** latching spurious `POSEDGE` triggers. To eliminate all three completely in software, the firmware uses a **`START`-triggered debounced burst-polling Core-1 IRAM Level-3 ISR**: while idle (`1,1`) only `GPIO35 (SDA)` is armed (`GPIO_INTR_LOW_LEVEL`, `GPIO34` disabled; powered-off `0,0` sleeps on `GPIO34 = HIGH_LEVEL`, `GPIO35 = DISABLE` with zero interrupts). Upon confirmed `START` (including a `100 µs` rescue for delayed `START` entries), the ISR disables both GPIO triggers and tight-polls `GPIO_IN1_REG` for the entire `~6–9 ms` transaction (`25 ms` IWDT safety cap, `3.0 ms` stuck-low power-off exit, `400 µs` idle exit) with a continuous `2.00 µs` (`480`-cycle) `SCL` glitch filter (dead-center in the empty `1.5–4.0 µs` gap) and `0.50 µs` (`120`-cycle) `SDA` debounce, pushing tokens into a `2048`-entry atomic ring buffer drained every `10 ms`, with per-segment `0..8`-bit alignment recovery (preserving non-`0x48` first tokens on delayed-`START` entries), change-only template-sensor publishing, and `I2C Sniffer Diagnostics` telemetry (`Reset I2C Diagnostics`). Verified at `100.00%` CRC OK across menu sweeps (`918/918` in `ec990d35`), a full 1200-RPM Spin & Drain cycle (`4,864/4,864` CRC OK, `0` bad, `0` overflows, `2,392/2,392` wire transactions decoded in `20261122T104425Z-507bf097`), and an 87-minute heated Mixed 40 °C + FreshCare+ wet wash (`32,291/32,291` CRC OK, `0` bad, `0` overflows, `16,102/16,102` wire transactions decoded under 1700 W heater + inverter + pump EMI in `20261122T165837Z-d97f602d`).
 
 ### Table 1-1. Tested Hardware & Firmware Reference
 
@@ -92,9 +92,9 @@ Value  | 0xA5  | 0xEE  | 0x00  | 0x49  |  len  |   payload...    |  sum8  |
 | Node | Cmd | Name | Direction | Req `LEN` | Rsp `LEN` | Checksum | Cadence / Trigger | Section |
 |---|---|---|---|---:|---:|---|---|---|
 | `0x01` | **`0x60`** | **Live Machine State** | UI → ACU → UI (`R`) | `0x01` (`0x07`) | `0x07` | `CRC-16` | Continuous poll (`~0.64 s`) | [4.1](#41-command-0x60--live-machine-state-register-node-0x01-len--0x07) |
-| `0x01` | **`0x61`** | **Configuration & Action Write** | UI → ACU (`W`) | `0x0B` | `5A!` ACK | `CRC-16` | On dial/option change, Start (`B[7]=0x02`), Power Off (`B[7]=0x03`) | [4.2](#42-command-0x61--0x62--configuration--menu-register-node-0x01-len--0x0b) |
+| `0x01` | **`0x61`** | **Configuration & Action Write** | UI → ACU (`W`) | `0x0B` | `5A!` ACK | `CRC-16` | On dial/option change, Start/Resume (`B[7]=0x02`), Power Off (`B[7]=0x03`), Pause (`B[7]=0x04`) | [4.2](#42-command-0x61--0x62--configuration--menu-register-node-0x01-len--0x0b) |
 | `0x01` | **`0x62`** | **Configuration Loopback Read** | UI → ACU → UI (`R`) | `0x01` (`0x0B`) | `0x0B` | `CRC-16` | Continuous poll (`~0.64 s`, `~47 ms` after `0x60`) | [4.2](#42-command-0x61--0x62--configuration--menu-register-node-0x01-len--0x0b) |
-| `0x01` | **`0x20`** | **ACU RAM Write (Elapsed Timer)** | UI → ACU (`W`) | `0x04` | `5A!` ACK | `CRC-16` | Pre-start reset (`0`), every `~60.75 s` while running, and `~44 ms` after `0x3F` jumps | [4.3](#43-command-0x20--acu-ram-write--elapsed-minute-register-node-0x01-len--0x04) |
+| `0x01` | **`0x20`** | **ACU RAM Write (Elapsed Timer)** | UI → ACU (`W`) | `0x04` | `5A!` ACK | `CRC-16` | Pre-start reset (`0`), every `~60.76 s` while running (suppressed on `S[1]` bits `7`/`5`), and `~3–44 ms` after `0x3F` jumps | [4.3](#43-command-0x20--acu-ram-write--elapsed-minute-register-node-0x01-len--0x04) |
 | `0x01` | **`0x3F`** | **ACU Memory Range Read** | UI → ACU → UI (`R`) | `0x04` | `END-START+1` (`2/4/12`) | `CRC-16` | Boot (`0x6012`, `0x93D0`, `0x2F1A`, `0x2F94`) & every `S[3]` phase transition | [4.4](#44-command-0x3f--acu-memory-range-read--progress-block-node-0x01) |
 | `0x00` | **`0x49`** | **Startup Identification** | UI → ACU → UI (`R`) | `0x01` (`0x30`) | `0x28` (`40 B`) | `SUM8` | Power-on handshake (`2×` back-to-back) | [4.5](#45-command-0x49--startup-identification-descriptor-node-0x00-len--0x28) |
 | `0x01` | **`0x5F`** | **Power-Down / Bus Sleep** | UI → ACU (`W`) | `0x02` (`01 06`) | `5A!` ACK | `CRC-16` | `30.8 s` after Power Off, immediately before bus silence | [4.6](#46-command-0x5f--power-down--bus-sleep-command-node-0x01-len--0x02) |
@@ -127,10 +127,10 @@ Access |   R-85h    |    R-00h     |    R-00h     |   R-<prog>  |   R-00h    |  
 #### Figure 4-2. `S[1]` (`STATE_FLAGS`) Bit-Field Layout
 
 ```text
-Bit    |    7    |     6     |     5     |      4      |      3      |     2     |     1     |     0     |
--------+---------+-----------+-----------+-------------+-------------+-----------+-----------+-----------+
-Field  | STARTUP |        RESERVED       | DOOR_LOCKED | DOOR_CLOSED |             RESERVED              |
-Access |   R-0b  |        R-00b          |    R-0b     |    R-0b     |              R-000b               |
+Bit    |     7      |     6    |       5          |      4      |      3      |     2     |     1     |     0     |
+-------+------------+----------+------------------+-------------+-------------+-----------+-----------+-----------+
+Field  | TIMER_HOLD | RESERVED | FRESHCARE_ACTIVE | DOOR_LOCKED | DOOR_CLOSED |             RESERVED              |
+Access |   R-0b     |   R-0b   |       R-0b       |    R-0b     |    R-0b     |              R-000b               |
 ```
 
 *LEGEND: `R` = Read-only (`ACU → UI`); `-n` = value after idle reset (door open)*
@@ -139,23 +139,24 @@ Access |   R-0b  |        R-00b          |    R-0b     |    R-0b     |          
 
 | Bit | Field | Type | Reset | Description |
 |---:|---|---|---|---|
-| `7` | `STARTUP` | `R` | `0b` | **Entrapment / Sensing Routine flag** *(confirmed by WINDY Technical Presentation p. 21)*<br>Set during Whirlpool's child/pet entrapment check at the start or resume of every customer cycle when the door may have been opened (`~30 s`: lock door, `~0.5 s` motor pulse, unlock for `~6 s`, relock; skipped in Service/Autotest and Demo modes). Clears once steady-state running begins (`S[3]` advances or routine completes).<br>`0b` : Steady-state running, idle, paused, or complete<br>`1b` : Entrapment / Sensing startup sequence active (`S[3] = 0x00`) |
-| `6:5` | `RESERVED` | `R` | `00b` | Always `00b` in all verified captures. |
-| `4` | `DOOR_LOCKED` | `R` | `0b` | **Door interlock status (red door-lock icon)**<br>Verified `100%` against synchronized video across Spin & Drain, including temporarily clearing (`0x98 → 0x88`) during the `~6.5 s` startup lock-off gap while the red icon turns OFF, staying `1b` at `End` onset, and clearing (`0x18 → 0x08`) at final unlock.<br>`0b` : Door unlocked (red lock icon OFF)<br>`1b` : Door physically locked / interlock engaged (red lock icon ON) |
+| `7` | `TIMER_HOLD` | `R` | `0b` | **UI countdown tick suppression / sensing & rebalance hold flag** *(verified in `507bf097`, `d97f602d`, and WINDY Tech Presentation p. 21)*<br>Set by the ACU during the startup **Entrapment / Sensing Routine** (`~32.5 s`: lock, `0.5 s` motor pulse, `~6 s` unlock, relock), brief mid-rinse checks (`22.7 s` at `S[3]=0x09`), and **Final Spin load rebalancing** (`4 m 55 s` at `S[3]=0x0D` in `d97f602d`). Whenever the UI's free-running `~60.76 s` tick fires while `bit 7 == 1`, the UI **suppresses** the `Cmd 0x20` increment and holds the displayed remaining time steady (keeping its `60.76 s` phase intact).<br>`0b` : Normal countdown active<br>`1b` : Sensing / Entrapment / Rebalance active — suppress `Cmd 0x20` minute ticks |
+| `6` | `RESERVED` | `R` | `0b` | Always `0b` across all verified captures (including 87-minute heated Mixed 40 °C wash `d97f602d`). |
+| `5` | `FRESHCARE_ACTIVE` | `R` | `0b` | **Post-wash FreshCare+ tumbling/steam active** *(verified in `d97f602d`)*<br>Asserts (`0x18 → 0x38`) once washing finishes when `FreshCare+` (`B[4]=0x02`) is enabled; display shows `0:01` with blinking FreshCare+ icon while `S[2]` stays at `<prog_id>` and `Cmd 0x20` freezes at `nominal - 1`. Clears (`0x38 → 0x18`) immediately (`~70 ms`) when the user presses the `FreshCare+` button (`B[4]: 0x02 → 0x01`), triggering a short finishing step (`S[3]=0x14`) → `End` (`S[2]=0x1F`).<br>`0b` : Not in post-wash FreshCare+ phase<br>`1b` : FreshCare+ active (suppresses `Cmd 0x20` ticks; ESPHome freezes `Program Runtime`) |
+| `4` | `DOOR_LOCKED` | `R` | `0b` | **Door interlock status (red door-lock icon)**<br>Verified `100%` against synchronized video across Spin & Drain (`507bf097`) and Mixed 40 °C (`d97f602d`), including temporarily clearing during the `~6.5 s` Entrapment unlock gap (`0x98 → 0x88`), Pause unlock (`~2.1 s` after `S[2]=0x20`), `~0.74 s` post-Resume relock, and final unlock after `End` (`0x18 → 0x08`).<br>`0b` : Door unlocked (red lock icon OFF)<br>`1b` : Door physically locked / interlock engaged (red lock icon ON) |
 | `3` | `DOOR_CLOSED` | `R` | `0b` | **Door latch switch status**<br>`0b` : Door open (Start presses are rejected locally on the UI board with a warning beep)<br>`1b` : Door closed |
-| `2:0` | `RESERVED` | `R` | `000b` | Always `000b` in all verified captures. |
+| `2:0` | `RESERVED` | `R` | `000b` | Always `000b` across all verified captures (`S[1]` bitwise OR = `0xB8` over `7,967` frames in `d97f602d`). |
 
 #### Table 4-2. Command `0x60` Byte Field Descriptions (`S[0..6]`)
 
 | Byte | Field | Type | Reset | Description |
 |---:|---|---|---|---|
 | `S[0]` | `BASE_MODE` | `R` | `85h` | **ACU operating mode**<br>`00h` : First boot poll (`+9.56 s`, all-zero payload)<br>`01h` : Initial boot transition (`+10.18 s`, lasts `~171–670 ms`)<br>`85h` : Powered ON / active ACU telemetry |
-| `S[1]` | `STATE_FLAGS` | `R` | `00h` | **Hardware interlock & startup bitmask** — see Figure 4-2 and Table 4-1.<br>Common values: `00h` (open), `08h` (closed), `18h` (closed + locked), `98h` (closed + locked + startup), `88h` (closed + startup lock-off gap). |
-| `S[2]` | `RUN_STATE` | `R` | `00h` | **Active program / pause / cycle-complete state**<br>`00h` : Idle / Menu (or Power-Off Standby when `B[10] = 01h`)<br>`01h..10h` : Running — mirrors active program ID `B[9]` (e.g., `01h` Mixed, `09h` Spin & Drain, `0Bh` Rapid 30′)<br>`1Fh` : **Cycle Complete (`End`)** — `S[3]` reverts to `<prog_id>`, UI displays `End` and chimes 3× upon unlock<br>`20h` : **Paused** |
-| `S[3]` | `SUB_PHASE` | `R` | `<prog>` | **Program-relative sub-cycle phase (or program ID when Idle/`End`)**<br>When `S[2] = 00h` or `1Fh`: mirrors selected program ID (`00h` during standby cooldown).<br>When running on **Spin & Drain (`09h`)**:<br>`00h` : Draining / Startup (`~37 s`, includes `6.5 s` lock-off gap)<br>`01h` : Main Spin / Drain (`~7 m 14 s`, `0x3F` mask `0x0003`)<br>`02h` : Intermediate transition (`~1.3–1.9 s`, `0x3F` mask `0x0007`)<br>`03h` : Final Spin / Drain (`~90 s`, `0x3F` mask `0x000F`, triggers `0:03 → 0:02` jump)<br>`04h` : Coast Down (`~10 s`, `0x3F` mask `0x001F`)<br>When running on **Rinse & Spin (`0Ah`)**: `00h` Sensing/Fill, `01h–02h` Rinsing, `03h` Spinning/Drain, `04h` Coast Down.<br>When running on **Wash programs**: `00h` Sensing/Fill, `01h` Washing/Active, `02h` Rinsing, `03h` Spinning/Drain (higher codes `04h`, `05h`, `0Bh` observed on Mixed/Rapid 30′). |
+| `S[1]` | `STATE_FLAGS` | `R` | `00h` | **Hardware interlock, FreshCare+ & timer-hold bitmask** — see Figure 4-2 and Table 4-1.<br>Observed values: `00h` (open), `08h` (closed), `18h` (closed + locked), `38h` (closed + locked + FreshCare+), `98h` (closed + locked + timer-hold), `88h` (closed + Entrapment lock-off gap). |
+| `S[2]` | `RUN_STATE` | `R` | `00h` | **Active program / pause / cycle-complete state**<br>`00h` : Idle / Menu (or Power-Off Standby when `B[10] = 01h`)<br>`01h..10h` : Running (or post-wash FreshCare+ when `S[1] bit 5 = 1`) — mirrors active program ID `B[9]` (e.g., `01h` Mixed, `09h` Spin & Drain, `0Bh` Rapid 30′)<br>`1Fh` : **Cycle Complete (`End`)** — `S[3]` reverts to `<prog_id>`, UI displays `End` and chimes 3× upon unlock<br>`20h` : **Paused** |
+| `S[3]` | `SUB_PHASE` | `R` | `<prog>` | **Program-relative sub-cycle phase (or program ID when Idle/`End`)**<br>When `S[2] = 00h` or `1Fh`: mirrors selected program ID (`00h` during standby cooldown).<br>When running on **Mixed (`01h`, full 21-step video-verified ladder in `d97f602d`)**:<br>`00h..03h` : Sensing / Entrapment / Water Fill (`🧺` Wash icon)<br>`04h..05h` : Main Wash + thermostatic heating (`🧺` icon, `24 → 40 °C`)<br>`06h` : Wash Drain (`🧺` icon)<br>`07h..0Ch` : Rinsing (`🚿` icon; `08h` triggers `+2 min` jump `0:22 → 0:24`; `0Ah` skipped)<br>`0Dh` : Final Spin / Drain (`🌀` icon; triggers `-5 min` jump `0:12 → 0:07`, `4 m 55 s` rebalance hold)<br>`0Eh` : Spin Coast Down (`🌀` icon, `1.3 s`)<br>`0Fh..12h` : FreshCare+ Tumbling (`S[1]=38h`, blinking `🌬️` icon, `0:01`)<br>`14h` : Post-FreshCare+ Exit Finishing (`🌀` icon, `9.1 s` after pressing FreshCare+ button) → `End`<br>When running on **Spin & Drain (`09h`, verified in `507bf097`)**: `00h` Draining/Startup, `01h–02h` Spinning/Drain, `03h` Final Spin/Drain (`0:03→0:02` jump), `04h` Coast Down.<br>When running on **Rinse & Spin (`0Ah`)**: `00h` Sensing/Fill, `01h–02h` Rinsing, `03h` Spinning/Drain, `04h` Coast Down. |
 | `S[4]` | `FAULT_CODE` | `R` | `00h` | **Active Arcadia / WINDY fault code** *(cross-referenced to official Fault Table, Section 4.7 / Table 4-9)*<br>`00h` : No fault (`None`)<br>`01h` (`F01`) : Motor / Inverter / Heater / Drain Triac & Feedback / Pressure Switch Range<br>`02h` (`F02`) : Motor / Tachometer / Phase / Overheating<br>`03h` (`F03`) : Wash NTC Temperature Sensor<br>`04h` (`F04`) : Water Leakage (Aquastop)<br>`05h` (`F05`) : Drain Pump / Filter Clogged / Linear Pressure Switch<br>`06h` (`F06`) : Door Lock / Mains Frequency Signal<br>`07h` (`F07`) : Heating Element Not Wired / Timeout *(Warning)*<br>`08h` (`F08`) : Wash Heating Element Earth Leakage / Relay Short<br>`09h` (`F09`) : Setting File / EEPROM Error<br>`0Bh` (`F11`) : Drain Pump Open / Triac Short / Diverter Relay<br>`0Ch` (`F12`) : UI / ACU Communication Error<br>`0Dh` (`F13`) : Dryer NTC / Condenser / Blower *(washer-dryer)*<br>`0Fh` (`F15`) : Dryer Heater / Diverter / Pump / Prewash Valve<br>`10h` (`F16`) : Drum Lock Triac / Feedback *(top-loader)*<br>`12h` (`F18`) : No UART Communication Between DSP and Main PCB<br>`13h` (`F19`) : Dryer Fan Motor / Triac / Relay *(washer-dryer)*<br>*(Note: `h2o` [No Water] is a separate recoverable fill warning [Tech Presentation p. 26], NOT `F01`. Wire encoding for `>= F10` follows `Node 0x01` binary `uint8` convention and awaits live confirmation.)* |
 | `S[5]` | `FAULT_SUB` | `R` | `00h` | **Arcadia / WINDY hexadecimal diagnostic sub-code** (`00h` when no fault active). See complete 68-entry `S[4]` + `S[5]` reference in [Section 4.7](#47-arcadia--windy-fault-s4--sub-code-s5-reference). |
-| `S[6]` | `WATER_TEMP` | `R` | `18h` | **Sump NTC water/drum temperature (`uint8`, integer `°C`)**<br>`00h` : Initial boot placeholder (`+9.56 s`, filtered out by ESPHome)<br>`17h..26h` : `23 °C`–`38 °C` observed live (e.g., `23→25 °C` on Cold Spin & Drain; `23→31→26 °C` on 30 °C Rapid 30′; `33→38→25 °C` on 40 °C Mixed). |
+| `S[6]` | `WATER_TEMP` | `R` | `18h` | **Sump NTC water/drum temperature (`uint8`, integer `°C`)**<br>`00h` : Initial boot placeholder (`+9.56 s`, filtered out by ESPHome)<br>`17h..28h` : `23 °C`–`40 °C` observed live (e.g., `23→25 °C` on Cold Spin & Drain; `23→31→26 °C` on 30 °C Rapid 30′; 4× thermostatic heat cycles `24→40 °C` at `+4.75 °C/min` then cold rinse drops `36→27→25 °C` on 40 °C Mixed `d97f602d`). |
 
 ---
 
@@ -194,7 +195,7 @@ Access | R/W-B9+1 | R/W-01h  | R/W-01h  | R/W-09h  |  R/W-02h  |
 | `B[4]` | `FRESHCARE` | `R/W` | `01h` | **FreshCare+ steam tumble**<br>`01h` : Off<br>`02h` : ON |
 | `B[5]` | `START_DELAY` | `R/W` | `01h` | **Start Delay selection**<br>`01h` : Off (`0.0 h`)<br>Panel steps `0:30..10:00` in `0:30` steps (`02h..15h` provisional), then `11:00..24:00` in `1:00` steps (`16h..23h` provisional), wrapping to `0` *(pending live `B[5]` click-sweep capture)*. |
 | `B[6]` | `PROG_MIR` | `R/W` | `B[9]+1` | **Program mirror / variant index**<br>`00h` : Transient first boot `0x61`<br>`01h` : Power-off / standby cooldown (`B[10] = 01h`)<br>`B[9] + 1` : Settled active menu value (e.g., `0Ah` for Spin & Drain `09h`, `11h` for Synthetics `10h`). |
-| `B[7]` | `ACTION` | `R/W` | `01h` | **Transient cycle command trigger** *(verified in `507bf097`; echoes briefly in `0x62` then returns to `01h`)*<br>`01h` : Idle / Normal<br>`02h` : **Start Cycle** (sent `~47 ms` before debounced physical Start switch; NOT sent if door is open)<br>`03h` : **Power Off / Standby** (clears `End` and starts 30.8 s standby cooldown) |
+| `B[7]` | `ACTION` | `R/W` | `01h` | **Transient cycle command trigger** *(all 4 values verified in `507bf097` & `d97f602d`; echoes briefly in `0x62` then returns to `01h`)*<br>`01h` : Idle / Normal<br>`02h` : **Start / Resume / Running Option Update** (Start, Resume from Pause, or clearing `FreshCare+` `B[4]: 02h→01h` mid-FreshCare+; NOT sent if door is open)<br>`03h` : **Power Off / Standby** (sent when powering off from Idle/`End`; short Power presses during an active cycle/FreshCare+ display local `003` hold-3s prompt with zero I²C traffic)<br>`04h` : **Pause** (`50 ms` later `S[2] → 20h`; `~2.1 s` later door unlocks `S[1] bit 4 → 0`) |
 | `B[8]` | `RESERVED` | `R/W` | `01h` | Constant `01h` in all observed captures. |
 | `B[9]` | `PROG_ID` | `R/W` | — | **Rotary selector program ID**<br>`01h` : Mixed (`1:00`) · `02h` : White (`2:35`) · `03h` : Cotton (`4:15`) · `04h` : ECO 40-60 (`3:50`)<br>`06h` : Sport (`1:35`) · `07h` : Duvet (`1:30`) · `08h` : Steam Refresh (`0:20`) · `09h` : Spin & Drain (`0:10`)<br>`0Ah` : Rinse & Spin (`0:55`) · `0Bh` : Rapid 30′ (`0:30`) · `0Ch` : 20°C (`1:50`)<br>`0Eh` : Wool (`1:25`) · `0Fh` : Delicates (`1:10`) · `10h` : Synthetics (`2:55` @ 40 °C)<br>*(Unused dial slots on this 14-program model correspond to `05h` = Bed Linen and `0Dh` = Silk on 16-program WINDY models, Tech Presentation p. 12.)* |
 | `B[10]` | `UI_MODE` | `R/W` | `02h` | **UI power / operational mode** *(verified in `507bf097`)*<br>`01h` : **Booting / Power-Off Standby** (persists for `30.8 s` after Power Off until `Cmd 0x5F`; ESPHome maps directly to `Off / Standby`)<br>`02h` : **Active ON** (menu, running, paused, and `End`) |
@@ -223,7 +224,7 @@ Access |    W-9Eh     |    W-2Fh     |     W-00h       |     W-00h       |
 | Byte | Field | Type | Reset | Description |
 |---:|---|---|---|---|
 | `0:1` | `RAM_ADDR[15:0]` | `W` | `2F9Eh` | **Target ACU RAM address (`uint16 LE`)** — always `9E 2F` (`0x2F9E`, elapsed-minute field inside the 12-byte progress block). |
-| `2:3` | `ELAPSED[15:0]` | `W` | `0000h` | **UI elapsed-minute counter (`uint16 BE`, minutes)**<br>`0000h` : Pre-start reset written at boot/idle (`2×` at `+11.00 s`).<br>`0001h..FFFFh` : Incremented every `~60.75 s` (`60.708–60.789 s`) while running; display shows `max(1, nominal - elapsed)`. Also written **`~44 ms` after** any `Cmd 0x3F` adaptive jump (e.g., `00 08` at `+513.41 s` in `507bf097`) while preserving the UI's unbroken `~60.76 s` tick phase. |
+| `2:3` | `ELAPSED[15:0]` | `W` | `0000h` | **UI elapsed-minute counter (`uint16 BE`, minutes)**<br>`0000h` : Pre-start reset written at boot/idle.<br>`0001h..FFFFh` : Driven by a free-running **`~60.764 s`** UI oscillator (`< 0.1 s` drift over 60 ticks in `d97f602d`); display shows `max(1, nominal - elapsed)`. Tick increments are **suppressed** (without shifting phase) whenever `S[1] bit 7` (`TIMER_HOLD`) or `S[1] bit 5` (`FRESHCARE_ACTIVE`) is set. Also written **`~3–44 ms` after** any `Cmd 0x3F` adaptive jump — both **downward** (incrementing `elapsed`, e.g., `48→53` for `-5 min` on Mixed) and **upward** (decrementing `elapsed`, e.g., `38→36` for `+2 min` on Mixed) — while keeping the unbroken `60.76 s` tick phase. |
 
 ---
 
@@ -255,36 +256,36 @@ Access |     W        |     W        |     W        |     W        |
 #### Figure 4-6. 12-Byte Cycle-Progress Block (`0x2F94..0x2F9F`, `P[0..11]`)
 
 ```text
-Offset |    0    |    1    |   2  |   3  |    4    |  5  |  6  |  7  |  8  |  9  |    10    |    11    |
-RAM    |  2F94h  |  2F95h  | 2F96 | 2F97 |  2F98h  |2F99 |2F9A |2F9B |2F9C |2F9D |  2F9Eh   |  2F9Fh   |
--------+---------+---------+------+------+---------+-----+-----+-----+-----+-----+----------+----------+
-Field  | STEP_MASK[15:0]   |  RESERVED   | PROG_ID |          RESERVED           |   ELAPSED_ECHO[15:0] |
-Access |     R-0000h       |   R-0000h   |  R-00h  |          R-00..00h          |      R/W-0000h       |
+Offset |    0    |    1    |    2    |    3    |    4    |  5  |  6  |  7  |  8  |  9  |    10    |    11    |
+RAM    |  2F94h  |  2F95h  |  2F96h  |  2F97h  |  2F98h  |2F99 |2F9A |2F9B |2F9C |2F9D |  2F9Eh   |  2F9Fh   |
+-------+---------+---------+---------+---------+---------+-----+-----+-----+-----+-----+----------+----------+
+Field  | STEP_MASK[15:0]   | STEP_MASK[31:16]  | PROG_ID |          RESERVED           |   ELAPSED_ECHO[15:0] |
+Access |     R-0000h       |     R-0000h       |  R-00h  |          R-00..00h          |      R/W-0000h       |
 ```
 
-#### Figure 4-7. `STEP_MASK[15:0]` (`0x2F94..0x2F95`) Bit-Field Layout
+#### Figure 4-7. 32-Bit `STEP_MASK[31:0]` (`0x2F94..0x2F97`) Bit-Field Layout
 
 ```text
-Bit    |  15 |  14 |  13 |  12 |  11 |  10 |   9 |   8 |
--------+-----+-----+-----+-----+-----+-----+-----+-----+
-Field  |   RESERVED / HIGHER-PROGRAM STEP BITS [15:8]  |  (Rapid 30' uses bits 10:0 -> 0x07FF)
-Access |                    R-00h                      |
--------+-----+-----+-----+-----+-----+-----+-----+-----+
-Bit    |   7 |   6 |   5 |   4 |   3 |   2 |   1 |   0 |
--------+-----+-----+-----+-----+-----+-----+-----+-----+
-Field  | S7  | S6  | S5  | S4  | S3  | S2  | S1  | S0  |  (Spin & Drain 6-step ladder: bits 5:0)
-Access | R-0 | R-0 | R-0 | R-0 | R-0 | R-0 | R-0 | R-0 |
+0x2F96..0x2F97 (Upper 16 bits, uint16 BE — bits 31..16; Mixed FreshCare+ uses bits 20..16 -> 0x0017):
+Bit    | 31..24 | 23 | 22 | 21 | 20 | 19 | 18 | 17 | 16 |
+-------+--------+----+----+----+----+----+----+----+----+
+Field  |  RES   |S23 |S22 |S21 |S20 |S19 |S18 |S17 |S16 |
+
+0x2F94..0x2F95 (Lower 16 bits, uint16 BE — bits 15..0; Mixed fills all 16 -> 0xFFFF; Spin & Drain uses 5..0):
+Bit    | 15 | 14 | 13 | 12 | 11 | 10 |  9 |  8 |  7 |  6 |  5 |  4 |  3 |  2 |  1 |  0 |
+-------+----+----+----+----+----+----+----+----+----+----+----+----+----+----+----+----+
+Field  |S15 |S14 |S13 |S12 |S11 |S10 | S9 | S8 | S7 | S6 | S5 | S4 | S3 | S2 | S1 | S0 |
 ```
 
 #### Table 4-6. 12-Byte Cycle-Progress Block Field Descriptions (`0x2F94..0x2F9F`)
 
 | Offset (RAM) | Field | Type | Reset | Description |
 |---|---|---|---|---|
-| `0:1` (`2F94h..2F95h`) | `STEP_MASK[15:0]` | `R` | `0000h` | **ACU completed-step bitmask (`uint16 BE`)**<br>Bits accumulate from LSB upward as internal ACU stages finish:<br>• **Spin & Drain (`09h`, full 6-bit ladder verified in `507bf097`):**<br>`0003h` (`S[3]=01h`, `E00`) → `0007h` (`S[3]=02h`, `E07`, holds `0:03`) → **`000Fh`** (`S[3]=03h`, `E07`, triggers **`0:03 → 0:02`** jump + `Cmd 0x20 = 00 08` `44 ms` later) → `001Fh` (`S[3]=04h`, `E10`, Coast Down) → `003Fh` (`End` / seen on next boot).<br>• **Rapid 30′ (`0Bh`, `L40675`):** **`07FFh`** (11 bits set, `E19`) triggers **`0:11 → 0:05`** jump. |
-| `2:3` (`2F96h..2F97h`) | `RESERVED` | `R` | `0000h` | Always `00 00` in all observed captures. |
-| `4` (`2F98h`) | `PROG_ID` | `R` | `00h` | **Active program ID** — mirrors `B[9]` (`09h` Spin & Drain, `0Bh` Rapid 30′). |
-| `5:9` (`2F99h..2F9Dh`) | `RESERVED` | `R` | `00h` | Always `00 00 00 00 00` in all observed captures. |
-| `10:11` (`2F9Eh..2F9Fh`) | `ELAPSED_ECHO[15:0]` | `R/W` | `0000h` | **Last UI-written `Cmd 0x20` elapsed minutes (`uint16 BE`)**<br>Echoes the value written by the UI via `Cmd 0x20` (e.g., `0007h` during `S[3]=02h/03h` reads before the UI writes `0008h` `44 ms` later; `0013h = 19` in Rapid 30′ `L40675`). |
+| `0:1` (`2F94h..2F95h`) | `STEP_MASK[15:0]` | `R` | `0000h` | **Lower 16 bits of 32-bit completed-step bitmask (`uint16 BE`)**<br>Bits accumulate from LSB upward as internal ACU stages finish:<br>• **Spin & Drain (`09h`, `507bf097`):** `0003h` → `0007h` → `000Fh` (`0:03→0:02` jump) → `001Fh` → `003Fh`.<br>• **Rapid 30′ (`0Bh`, `L40675`):** `07FFh` (`0:11→0:05` jump).<br>• **Mixed 40 °C (`01h`, `d97f602d`):** `0003h` → `0007h` → `000Fh` → `001Fh` → `003Fh` → `007Fh` → `00FFh` → **`01FFh`** (**`+2 min` upward jump `0:22→0:24`**, `Cmd 0x20: 38→36` `+3.4 ms` later) → `03FFh` → `0FFFh` → `1FFFh` → **`3FFFh`** (**`-5 min` downward jump `0:12→0:07`**, `Cmd 0x20: 48→53` `+4.3 ms` later) → `7FFFh` → `FFFFh`. |
+| `2:3` (`2F96h..2F97h`) | `STEP_MASK[31:16]` | `R` | `0000h` | **Upper 16 bits of 32-bit completed-step bitmask (`uint16 BE`)** *(verified in `d97f602d`)*<br>Combined as `mask32 = (BE16(P[2..3]) << 16) | BE16(P[0..1])`. Advances during `Mixed` post-wash FreshCare+: `0001h` (`S[3]=10h`) → `0003h` (`11h`) → `0007h` (`12h`) → `0017h` (`14h`, finishing step after FreshCare+ cancel, skipping bit 19). |
+| `4` (`2F98h`) | `PROG_ID` | `R` | `00h` | **Active program ID** — mirrors `B[9]` (`01h` Mixed, `09h` Spin & Drain, `0Bh` Rapid 30′). |
+| `5:9` (`2F99h..2F9Dh`) | `RESERVED` | `R` | `00h` | Always `00 00 00 00 00` across all captures (including full 87-minute heated Mixed 40 °C wet wash `d97f602d`). |
+| `10:11` (`2F9Eh..2F9Fh`) | `ELAPSED_ECHO[15:0]` | `R/W` | `0000h` | **Last UI-written `Cmd 0x20` elapsed minutes (`uint16 BE`)**<br>Echoes the value written by the UI via `Cmd 0x20` (e.g., `0026h = 38` before `+2 min` jump `38→36`; `0030h = 48` before `-5 min` jump `48→53`; `003Bh = 59` throughout FreshCare+ until `003Ch = 60` on exit). |
 
 ---
 
@@ -432,13 +433,13 @@ On the I²C bus, the **UI board is the master** and the **ACU is the slave at `0
 
 * **UI → ACU (commands, polling, and elapsed time):**
   1. **Boot Handshake (`Cmd 0x49` + `Cmd 0x3F`):** On power-on, the UI reads the 40-byte `Node 0x00` identification descriptor (`0x49`) twice, reads boot memory ranges (`0x6012..0x6015`, `0x93D0..0x93D1`, `0x2F1A..0x2F1B`, `0x2F94..0x2F9F`), and resets `0x2F9E..0x2F9F` to `0x0000` via `Cmd 0x20`.
-  2. **Configuration & Action Triggers (`Cmd 0x61`, 11 B write):** Whenever the user turns the dial or changes options, the UI writes `B[0..10]`. Pressing Start (with door closed) transiently sends `B[7] = 0x02`; pressing Power Off transiently sends `B[7] = 0x03` and switches `B[10] = 0x01`.
+  2. **Configuration & Action Triggers (`Cmd 0x61`, 11 B write):** Whenever the user turns the dial or changes options, the UI writes `B[0..10]`. Pressing Start/Resume (with door closed) or canceling FreshCare+ mid-stage (`B[4]: 0x02→0x01`) transiently sends `B[7] = 0x02`; pressing Pause sends `B[7] = 0x04` (`S[2] → 0x20` in `50 ms`, door unlocks `~2.1 s` later); pressing Power Off from Idle/`End` sends `B[7] = 0x03` and switches `B[10] = 0x01` (short Power presses during an active cycle/FreshCare+ show a local `003` 3-second hold-to-cancel prompt with zero I²C traffic).
   3. **Continuous Polling (`Cmd 0x60` & `Cmd 0x62`, `~0.64 s` cadence):** The UI continuously polls ACU live status (`0x60`) and configuration loopback (`0x62`).
-  4. **Elapsed-Minute Counter (`Cmd 0x20`, every `~60.75 s` + `~44 ms` post-jump):** While running, the UI runs its own internal `~60.75 s` minute ticker, updates the 7-segment display to `max(1, nominal - elapsed)`, and writes `elapsed` to `0x2F9E..0x2F9F`.
+  4. **Elapsed-Minute Counter (`Cmd 0x20`, every `~60.764 s` + `~3–44 ms` post-jump):** While running, the UI runs a free-running `~60.764 s` minute oscillator, suppresses increments whenever `S[1] bit 7` (`TIMER_HOLD`) or `S[1] bit 5` (`FRESHCARE_ACTIVE`) is set (without shifting phase), updates the 7-segment display to `max(1, nominal - elapsed)`, and writes `elapsed` to `0x2F9E..0x2F9F`.
 * **ACU → UI (hardware state, adaptive jumps, and cycle completion):**
-  1. **Live State & Phase Signaling (`Cmd 0x60`, 7 B read):** Reports door closed (`S[1] bit 3`), door locked (`S[1] bit 4`), startup flag (`S[1] bit 7`), active/paused/complete state (`S[2]`), current program-relative phase (`S[3]`), faults (`S[4..5]`), and NTC temperature (`S[6]`).
-  2. **Adaptive Remaining-Time Adjustments (`S[3]` + `Cmd 0x3F 0x2F94..0x2F9F` + `Cmd 0x20`):** When the ACU advances `S[3]`, the UI reads pointer `0x2F1A..0x2F1B` (`→ 0x2F94`) and the 12-byte progress block `0x2F94..0x2F9F`. Using `(program, step_bitmask)`, the UI immediately jumps the display and writes the jumped `elapsed` count to `0x2F9E` via `Cmd 0x20` within **`~44 ms`** (verified in `507bf097`: `0x000F` → `Cmd 0x20 = 00 08` `44 ms` later, then `00 09` `13.36 s` later on its unbroken `~60.76 s` tick cadence).
-  3. **Cycle End (`S[2] = 0x1F`) & Shutdown (`B[10] = 0x01` → `Cmd 0x5F`):** Once `elapsed >= nominal`, the UI holds `0:01` until `S[2] = 0x1F` (`End`), unlocks the door (`S[1] bit 4 = 0`), and chimes 3×. After Power Off (`B[7] = 0x03`, `B[10] = 0x01`), the bus cools down for `30.8 s` and terminates with `Cmd 0x5F`.
+  1. **Live State & Phase Signaling (`Cmd 0x60`, 7 B read):** Reports door closed (`S[1] bit 3`), door locked (`S[1] bit 4`), FreshCare+ active (`S[1] bit 5`), timer-hold / Entrapment / rebalance (`S[1] bit 7`), active/paused/complete state (`S[2]`), current program-relative phase (`S[3]`), faults (`S[4..5]`), and sump NTC temperature (`S[6]`).
+  2. **Adaptive Remaining-Time Adjustments (`S[3]` + `Cmd 0x3F 0x2F94..0x2F9F` + `Cmd 0x20`):** When the ACU advances `S[3]`, the UI reads pointer `0x2F1A..0x2F1B` (`→ 0x2F94`) and the 12-byte progress block `0x2F94..0x2F9F` (32-bit `STEP_MASK` at `0x2F94..0x2F97`). Using `(program, step_bitmask)`, the UI immediately jumps the display and writes the adjusted `elapsed` count to `0x2F9E` via `Cmd 0x20` within **`~3–44 ms`** — both **upward** (`0x01FF` → `38→36` for `+2 min` in `+3.4 ms`, `d97f602d`) and **downward** (`0x3FFF` → `48→53` for `-5 min` in `+4.3 ms`, `d97f602d`; `0x000F` → `7→8` for `-1 min` in `+44 ms`, `507bf097`) — while preserving its unbroken `~60.764 s` tick phase.
+  3. **FreshCare+ (`S[1] bit 5`), Cycle End (`S[2] = 0x1F`) & Shutdown (`B[10] = 0x01` → `Cmd 0x5F`):** If FreshCare+ (`B[4] = 0x02`) is enabled, the ACU asserts `S[1] bit 5` (`0x18 → 0x38`) at `0:01` with blinking icon; pressing `FreshCare+` (`B[4]: 0x02→0x01`, `B[7]=0x02`) clears `S[1] bit 5` in `~70 ms` and runs a `9.1 s` finishing step (`S[3]=0x14`) before `S[2] = 0x1F` (`End`), door unlock (`S[1] bit 4 = 0`), and 3 chimes. After Power Off (`B[7] = 0x03`, `B[10] = 0x01`), the bus cools down for `~30.5–30.8 s` and terminates with `Cmd 0x5F`.
 
 ```mermaid
 sequenceDiagram
@@ -453,31 +454,33 @@ sequenceDiagram
     UI->>ACU: Cmd 0x61 (W): Start trigger (B[7]=0x02)
     ACU-->>UI: Cmd 0x60 (R): S[1] bit 4=1 (Locked), S[2]=prog, S[3]=0x00
 
-    Note over UI,ACU: 2. Regular Countdown (UI owns clock, ~60.75 s cadence)
-    loop Every ~60.75 s while running
-        UI->>UI: elapsed += 1, display = max(1, nominal - elapsed)
+    Note over UI,ACU: 2. Regular Countdown (~60.76 s oscillator, suppressed on S[1] bits 7 or 5)
+    loop Every ~60.76 s while running
+        UI->>UI: If S[1] bits 7 and 5 are 0 -> elapsed += 1, display = max(1, nominal - elapsed)
         UI->>ACU: Cmd 0x20 (W): 9E 2F 00 [elapsed]
         ACU-->>UI: 5A! (ACK)
     end
 
-    Note over UI,ACU: 3. Adaptive Time Adjustment (ACU progress -> UI jump + 44 ms Cmd 0x20)
+    Note over UI,ACU: 3. Bidirectional Adaptive Jump (ACU 32-bit mask -> UI jump + 3..44 ms Cmd 0x20)
     ACU-->>UI: Cmd 0x60 (R): S[3] advances to new phase
     UI->>ACU: Cmd 0x3F (W): 1A 2F 1B 2F -> R: 2F 94 (pointer)
     UI->>ACU: Cmd 0x3F (W): 94 2F 9F 2F (read 12-byte progress block)
-    ACU-->>UI: 0x2F94..95 = new step_bitmask, 0x2F98 = prog, 0x2F9E..9F = old elapsed
-    UI->>UI: Lookup(prog, step_bitmask) -> jump display & elapsed (keep 60.76 s phase)
-    UI->>ACU: +44 ms -> Cmd 0x20 (W): 9E 2F 00 [adjusted_elapsed]
+    ACU-->>UI: 0x2F94..97 = 32-bit step_mask, 0x2F98 = prog, 0x2F9E..9F = old elapsed
+    UI->>UI: Lookup(prog, step_mask) -> jump up or down (keep 60.76 s phase)
+    UI->>ACU: +3..44 ms -> Cmd 0x20 (W): 9E 2F 00 [adjusted_elapsed]
     UI->>ACU: Next 60.76 s tick -> Cmd 0x20 (W): 9E 2F 00 [adjusted_elapsed + 1]
 
-    Note over UI,ACU: 4. Completion, Door Unlock & Power Off
+    Note over UI,ACU: 4. Optional FreshCare+, Completion, Door Unlock & Power Off
+    ACU-->>UI: Cmd 0x60 (R): S[1] bit 5=1 (0x38) -> blinking FreshCare+ at 0:01
+    UI->>ACU: Cmd 0x61 (W): FreshCare+ off (B[4]=0x01, B[7]=0x02) -> S[3]=0x14 (9 s)
     ACU-->>UI: Cmd 0x60 (R): S[2]=0x1F, S[3]=prog -> UI shows "End"
     ACU-->>UI: Cmd 0x60 (R): S[1] bit 4=0 -> Red lock OFF + 3 chimes
     UI->>ACU: Cmd 0x61 (W): Power Off (B[7]=0x03, B[10]=0x01)
-    Note over UI,ACU: 30.8 s standby polling (B[10]=0x01)
+    Note over UI,ACU: ~30.5-30.8 s standby polling (B[10]=0x01)
     UI->>ACU: Cmd 0x5F (W): 01 06 (final bus sleep)
 ```
 
-*(Note: Downward adaptive jumps via `0x2F94..0x2F95` + immediate `44 ms` `Cmd 0x20` write are fully verified. Whether mid-cycle time **increases**—such as unbalanced-load or extra-rinse extensions on longer wash programs—decrement `0x2F9E` directly or use another byte in `0x2F94..0x2F9F` remains to be confirmed with a continuous wash capture.)*
+*(Note: Both **downward** and **upward** adaptive jumps are now fully verified in `507bf097` and `d97f602d` — the UI writes the adjusted `elapsed` count [higher for shorter remaining, lower for longer remaining] via `Cmd 0x20` within `3–44 ms` of `Cmd 0x3F` while keeping its unbroken `60.764 s` tick phase, and suppresses ticks whenever `S[1] bit 7` [`TIMER_HOLD`] or `S[1] bit 5` [`FRESHCARE_ACTIVE`] is set.)*
 
 ---
 
@@ -523,6 +526,10 @@ Measured on Synthetics (`B[9] = 0x10`) at `1200 RPM` with Rinse, Clean+, FreshCa
 | 50°C | `0x05` | `3:00` | `+5 min` |
 | 60°C | `0x06` | `3:10` | `+15 min` |
 
+#### Mixed Preview by Temperature (`20261122T165837Z-d97f602d`)
+
+Measured on Mixed (`B[9] = 0x01`, `1000 RPM`, options off) with `6 s` video-aligned holds: all four temperatures (`Cold / 0x01`, `20°C / 0x02`, `30°C / 0x03`, `40°C / 0x04`) display an identical **`1:00` (`60 min`)** preview duration (temperature display reverts to time after `~5.8–6.0 s`).
+
 ---
 
 ### 5.4 Spin Decoding Evidence and Cross-Program Matrix
@@ -564,15 +571,33 @@ Targeted frames from `photos/washing-machine-logs_program_run.mkv` aligned appro
 
 ---
 
+### 5.6 Full Mixed 40 °C + FreshCare+ Validation (`20261122T165837Z-d97f602d`)
+
+An 87-minute (`5,206.2 s`) video-synchronized wet-laundry capture on **Mixed (`0x01`), 40 °C, 1000 RPM, FreshCare+ ON** (`32,291/32,291` CRC OK, `0` bad, `0` overflows, `16,102/16,102` wire transactions decoded, `0` SSE gaps) verified every multi-stage phase, 32-bit `STEP_MASK`, Pause/Resume, rebalance timer hold, bidirectional adaptive jump, and FreshCare+ lifecycle:
+
+| `S[3]` | 32-Bit `STEP_MASK` | Duration | Video Panel Icon | Physical / Protocol Behavior Observed |
+|---|---|---:|---|---|
+| `0x00` | — | `37.1 s` | Wash | Startup Entrapment (`32.5 s`, `S[1]=0x98 → 0x88 → 0x98`), Pause (`B[7]=0x04` → `S[2]=0x20`) & Resume (`0.74 s` door-relock window `S[1]=0x08, S[2]=0x01`) |
+| `0x01`–`0x03` | `0x00000003`..`0x0000000F` | `1 m 16 s` | Wash | Water fill & 6th Sense load sensing (`24 °C`) |
+| `0x04`–`0x05` | `0x0000001F`..`0x0000003F` | `35 m 02 s` | Wash | Main Wash with 4× thermostatic heating cycles (`24 → 40 °C`, `+4.75 °C/min` initial ramp) |
+| `0x06` | `0x0000007F` | `3 m 07 s` | Wash | Wash water drain (`37 → 36 °C`) |
+| `0x07`–`0x08` | `0x000000FF`..`0x000001FF` | `4 m 04 s` | Rinse | Rinse 1 cold fill (`36 → 27 °C`); `0x01FF` triggered **`+2 min` upward jump** (`0:22 → 0:24`, `Cmd 0x20: 38→36` `+3.4 ms` later, phase kept) |
+| `0x09` | `0x000003FF` | `3 m 51 s` | Rinse | Rinse 1 drain & interim spin (`22.7 s` `S[1]` bit 7 pulse between tick boundaries) |
+| `0x0B`–`0x0C` | `0x00000FFF`..`0x00001FFF` | `3 m 50 s` | Rinse | Rinse 2 cold fill (`29 → 25 °C`, skipped `0x0A`) and drain |
+| `0x0D` | `0x00003FFF` | `10 m 52 s` | Spin | Final Spin (`1000 RPM`); `0x3FFF` triggered **`-5 min` downward jump** (`0:12 → 0:07`, `Cmd 0x20: 48→53` `+4.3 ms` later, phase kept), followed by **`4 m 55 s` rebalance hold** (`S[1]=0x98`, 5 consecutive ticks suppressed at `0:06`, next tick `364.53 s = 6.000 × 60.764 s`, `0.00 s` phase error) |
+| `0x0E` | `0x00007FFF` | `1.3 s` | Spin | Final Spin coast down (`0:01`) |
+| `0x0F`–`0x12` | `0x0000FFFF`..`0x0007FFFF` | `20 m 24 s` | FreshCare+ (blinking) | `S[1]` asserted **`0x38` (`bit 5 = 1`)** at `0:01`, `Cmd 0x20` frozen at `59`, `STEP_MASK` marched into upper 16 bits (`0x0001FFFF` → `0x0007FFFF`). Short Power presses displayed local **`003`** with zero I²C traffic. |
+| `0x14` | `0x0017FFFF` | `9.1 s` | Spin | Pressing `FreshCare+` (`B[4]: 02→01`, `B[7]=02`) cleared `S[1]` bit 5 (`0x38→0x18`) in `70 ms`, skipped `0x13` (bit 19), wrote `Cmd 0x20 = 60`, and finished into `S[2]=0x1F` (`End`) + door unlock + 3 chimes. |
+
+---
+
 ## 6. Open Items & Future Research
 
-While core telemetry, state flags (`S[1]`), cycle completion (`S[2]=0x1F`), power-off standby (`B[7]=0x03`, `B[10]=0x01`, `Cmd 0x5F`), boot identification (`Cmd 0x49` `sum8`), boot `0x3F` reads, and the remaining-time shared-RAM architecture (`Cmd 0x20` + `Cmd 0x3F`) are established, four items remain open for future captures:
+Core telemetry, state flags (`S[1]` bits `3/4/5/7`), Pause/Resume/Cancel (`B[7] = 0x01..0x04`, `003` local hold-to-cancel), cycle completion (`S[2]=0x1F`), FreshCare+ lifecycle (`S[1] bit 5`), power-off standby (`B[10]=0x01`, `Cmd 0x5F`), boot identification (`Cmd 0x49` `sum8` + `FW2`), 32-bit `Cmd 0x3F` progress blocks, bidirectional `6th Sense` jumps (`Cmd 0x3F` + `Cmd 0x20`), and multi-stage `Mixed` `S[3]` phases (`0x00..0x14`) are all verified at `100.00%` CRC OK (`32,291/32,291` in `d97f602d`). Remaining items for future captures:
 
-1. **Per-Program Preview Duration Tables, `Start Delay` `B[5]` Sweep & Upward Mid-Cycle Jumps:**
-   * *Status:* `Cmd 0x20` automatically tracks downward adaptive jumps within `~44 ms` on any program. Temperature-dependent preview durations are only measured for `Synthetics` (`0x10`), `B[5]` half-hour/hour hex codes (`0x02..0x23`) await a live click-sweep capture, and mid-cycle time *increases* (e.g., `+3 min` on Mixed) await a continuous 100%-CRC wet-wash capture.
-2. **Additional Option Byte `B[8]` & Extended Option Combinations:**
-   * *Status:* `B[8]` remained `0x01` in all captures so far; any rare option flags (e.g., Prewash or Rinse Hold on other models/programs) remain to be isolated.
+1. **`Start Delay` `B[5]` Click-Sweep, Active Delay Countdown & Remaining Program Preview Tables (Flows A1, A2, A4):**
+   * *Status:* `Synthetics` (`0x10`) and `Mixed` (`0x01`) temperature previews are verified. Remaining multi-temperature program previews (`White`, `Cotton`, `Sport`, `Duvet`, `Rapid 30′`, `Wool`, `Delicates`), exact `B[5]` half-hour/hour hex codes (`0x02..0x23`), and active Start Delay countdown behavior await `Session A` (`run_flows_a2_a5.py`).
+2. **`Key Lock`, `B[8]` Option Byte & `Demo Mode` / `Autotest` Service Mode (Flows A3, A5, Session D):**
+   * *Status:* `B[8]` remained `0x01` across all `8,023` configuration frames in `d97f602d`; `Key Lock` (3 s hold), `White 90°C` Prewash, `Demo Mode`, and official `Autotest` Service Mode remain to be captured for any rare flags or service commands.
 3. **Live Verification of `h2o` (No Water) & `>= F10` Wire Encoding (`S[4]`/`S[5]`):**
-   * *Status:* All 68 official Arcadia & WINDY `(F01–F19, Sub-Code)` entries are now documented in [Table 4-9](#table-4-9-official-arcadia--windy-fault-s4-and-hex-sub-code-s5-table) and decoded in firmware. Live wire confirmation of the recoverable `h2o` (No Water) warning and binary `uint8` vs. BCD encoding for `>= F10` remains open.
-4. **Multi-Stage Wash `S[3]` Phase Codes Beyond `0x03`:**
-   * *Status:* Spin & Drain (`0x09`) phases `0x00`–`0x04` and cross-program completion (`S[2] = 0x1F`) are verified. On multi-stage wash programs (e.g., Mixed), `S[3]` codes `0x04`, `0x05`, and `0x0B` were observed before and after a dashboard gap and still need continuous panel-aligned verification.
+   * *Status:* All 68 official Arcadia & WINDY `(F01–F19, Sub-Code)` entries are documented in [Table 4-9](#table-4-9-official-arcadia--windy-fault-s4-and-hex-sub-code-s5-table) and decoded in firmware. Live wire confirmation of the recoverable `h2o` (No Water) warning and binary `uint8` vs. BCD encoding for `>= F10` remains open.

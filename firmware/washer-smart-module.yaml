@@ -729,7 +729,7 @@ globals:
     restore_value: no
     initial_value: 'false'
   - id: reg3f_step_mask
-    type: uint16_t
+    type: uint32_t
     restore_value: no
     initial_value: '0'
   - id: reg3f_prog_id
@@ -754,6 +754,10 @@ globals:
     restore_value: no
     initial_value: '0'
   - id: was_running
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: freshcare_entered
     type: bool
     restore_value: no
     initial_value: 'false'
@@ -810,6 +814,31 @@ binary_sensor:
       // Direct positive polarity: true (ON) = Locked, false (OFF) = Unlocked / Powered Off.
       if (!id(reg60_valid)) return false;
       return (id(reg60_s1) & 0x10) != 0;
+
+  - platform: template
+    name: "FreshCare+ Running"
+    id: freshcare_running
+    icon: "mdi:weather-windy"
+    web_server:
+      sorting_group_id: group_cycle_status
+      sorting_weight: 75
+    lambda: |-
+      // Cmd 0x60 S[1] bit 5 (0x20): active post-wash FreshCare+ tumbling/steam stage.
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      return (id(reg60_s1) & 0x20) != 0;
+
+  - platform: template
+    name: "Timer Hold or Rebalancing"
+    id: timer_hold_active
+    icon: "mdi:timer-pause-outline"
+    entity_category: diagnostic
+    web_server:
+      sorting_group_id: group_diagnostics
+      sorting_weight: 35
+    lambda: |-
+      // Cmd 0x60 S[1] bit 7 (0x80): UI timer-hold active (Entrapment sensing or spin rebalancing).
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      return (id(reg60_s1) & 0x80) != 0;
 
   - platform: template
     name: "FreshCare+"
@@ -900,7 +929,7 @@ binary_sensor:
       - delayed_off: 30ms
 
   - platform: gpio
-    name: "Start/Pause Button Physical"
+    name: "Start-Pause Button Physical"
     icon: "mdi:play-pause"
     use_interrupt: false
     web_server:
@@ -938,7 +967,7 @@ binary_sensor:
       - delayed_off: 30ms
 
   - platform: gpio
-    name: "Clean+/Lock Button Physical"
+    name: "Clean+ Lock Button Physical"
     icon: "mdi:shimmer"
     use_interrupt: false
     web_server:
@@ -1075,6 +1104,16 @@ text_sensor:
       sorting_weight: 120
 
   - platform: template
+    name: "ACU Firmware Version"
+    id: acu_firmware_version
+    icon: "mdi:chip"
+    entity_category: diagnostic
+    update_interval: never
+    web_server:
+      sorting_group_id: group_diagnostics
+      sorting_weight: 115
+
+  - platform: template
     name: "Cycle State"
     id: cycle_state
     icon: "mdi:washing-machine"
@@ -1099,7 +1138,11 @@ text_sensor:
       }
       bool active = (id(reg60_s1) & 0x10) != 0;
       bool paused = (id(reg60_s2) == 0x20);
-      if (active || id(was_running)) return paused ? "Paused" : "Running";
+      if (active || id(was_running)) {
+        if (paused) return {"Paused"};
+        if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+"};
+        return {"Running"};
+      }
       return {"Idle / Menu"};
 
   - platform: template
@@ -1122,9 +1165,9 @@ text_sensor:
       if (!id(reg62_valid) && !id(reg60_valid)) return {"None"};
       uint8_t p = id(reg62_valid) ? id(reg62_b9) : id(reg60_s3);
       if (p == 0x00 && id(reg60_valid)) {
-        bool active = (id(reg60_s1) & 0x10) != 0;
         bool paused = (id(reg60_s2) == 0x20);
         bool complete = (id(reg60_s2) == 0x1F);
+        bool active = ((id(reg60_s1) & 0x10) != 0) || (id(reg60_s2) != 0x00 && !paused && !complete);
         p = (active && !paused && !complete) ? id(reg60_s2) : id(reg60_s3);
       }
       switch (p) {
@@ -1291,11 +1334,38 @@ text_sensor:
       bool active = (id(reg60_s1) & 0x10) != 0;
       if (!active && !id(was_running)) return {"Menu / Ready"};
       if (id(reg60_s2) == 0x20) return {"Paused"};
+      if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+ Tumbling"};
       uint8_t prog = id(reg62_b9);
       if (prog == 0x00 && id(reg60_s2) != 0x00) {
         prog = id(reg60_s2);
       }
-      if (prog == 0x09) {
+      if (prog == 0x01) {
+        // Mixed (0x01) video-verified 21-step phase mapping (session 20261122T165837Z-d97f602d).
+        switch (id(reg60_s3)) {
+          case 0x00: return {"Entrapment / Startup"};
+          case 0x01:
+          case 0x02:
+          case 0x03: return {"Sensing / Fill"};
+          case 0x04:
+          case 0x05: return {"Washing / Main Wash"};
+          case 0x06: return {"Washing / Drain"};
+          case 0x07:
+          case 0x08:
+          case 0x09:
+          case 0x0A:
+          case 0x0B:
+          case 0x0C: return {"Rinsing"};
+          case 0x0D: return {"Spinning / Drain"};
+          case 0x0E:
+          case 0x14: return {"Coast Down"};
+          case 0x0F:
+          case 0x10:
+          case 0x11:
+          case 0x12:
+          case 0x13: return {"FreshCare+ Tumbling"};
+          default: break;
+        }
+      } else if (prog == 0x09) {
         switch (id(reg60_s3)) {
           case 0x00: return {"Draining / Startup"};
           case 0x01:
@@ -1548,11 +1618,18 @@ text_sensor:
           return x;
     lambda: |-
       if (!id(reg60_valid) || !id(reg3f_valid)) return {"Unavailable"};
-      char buf[32];
-      snprintf(buf, sizeof(buf), "0x%04X (P%02X, E%02u)",
-               static_cast<unsigned>(id(reg3f_step_mask)),
-               static_cast<unsigned>(id(reg3f_prog_id)),
-               static_cast<unsigned>(id(reg3f_elapsed_echo)));
+      char buf[36];
+      if (id(reg3f_step_mask) > 0xFFFFU) {
+        snprintf(buf, sizeof(buf), "0x%08lX (P%02X, E%02u)",
+                 static_cast<unsigned long>(id(reg3f_step_mask)),
+                 static_cast<unsigned>(id(reg3f_prog_id)),
+                 static_cast<unsigned>(id(reg3f_elapsed_echo)));
+      } else {
+        snprintf(buf, sizeof(buf), "0x%04X (P%02X, E%02u)",
+                 static_cast<unsigned>(id(reg3f_step_mask)),
+                 static_cast<unsigned>(id(reg3f_prog_id)),
+                 static_cast<unsigned>(id(reg3f_elapsed_echo)));
+      }
       return {buf};
 
   - platform: template
@@ -1574,7 +1651,7 @@ text_sensor:
       sorting_weight: 70
 
   - platform: template
-    name: "Decoded Aux Cmds (0x20 / 6th Sense)"
+    name: "Decoded Aux Cmds (0x20, 6th Sense)"
     id: decoded_aux_hex
     icon: "mdi:clock-Check-outline"
     entity_category: diagnostic
@@ -1636,6 +1713,33 @@ sensor:
     lambda: |-
       if (!id(reg60_valid)) return 0;
       return id(remaining_minutes);
+
+  - platform: template
+    name: "Cycle Progress"
+    id: cycle_progress
+    unit_of_measurement: "%"
+    icon: "mdi:progress-check"
+    accuracy_decimals: 0
+    update_interval: 1s
+    web_server:
+      sorting_group_id: group_cycle_status
+      sorting_weight: 52
+    filters:
+      - lambda: |-
+          static float last = NAN;
+          static bool init = false;
+          if (init && ((std::isnan(x) && std::isnan(last)) || x == last)) return {};
+          init = true;
+          last = x;
+          return x;
+    lambda: |-
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return 0.0f;
+      if (id(reg60_s2) == 0x1F || (id(reg60_s1) & 0x20) != 0 || id(freshcare_entered)) return 100.0f;
+      if (!id(was_running) || id(nominal_program_minutes) <= 0) return 0.0f;
+      int pct = ((id(nominal_program_minutes) - id(remaining_minutes)) * 100) / id(nominal_program_minutes);
+      if (pct < 0) pct = 0;
+      if (pct > 99) pct = 99;
+      return static_cast<float>(pct);
 
   - platform: template
     name: "Water Temperature"
@@ -1737,18 +1841,19 @@ interval:
           static uint32_t cycle_elapsed_ms = 0;
           static uint32_t clock_updated_ms = 0;
           static uint32_t last_jump_ms = 0;
+          static uint32_t last_3f_ms = 0;
           static int estimate_budget_minutes = 0;
           static bool clock_running = false;
           static bool has_recent_jump = false;
-          // Measured UI Cmd 0x20 cadence across Spin & Drain: 60.765 s +/- 0.032 s.
+          static bool has_recent_3f = false;
+          // Measured UI Cmd 0x20 cadence across Spin & Drain + Mixed 40C (60 ticks): 60.764 s.
           constexpr uint32_t ui_tick_ms = 60760U;
 
           auto apply_remaining_jump = [&](int target_remaining) {
             if (!clock_running || target_remaining < 1) return;
-            const int fallback_ticks = static_cast<int>(cycle_elapsed_ms / ui_tick_ms);
             if (id(remaining_minutes) > target_remaining) {
               // Update remaining immediately while preserving sub-minute UI tick phase.
-              estimate_budget_minutes = target_remaining + fallback_ticks;
+              estimate_budget_minutes = target_remaining;
               id(remaining_minutes) = target_remaining;
               last_jump_ms = clock_updated_ms;
               has_recent_jump = true;
@@ -1756,24 +1861,31 @@ interval:
           };
 
           auto update_cycle_clock = [&](uint32_t now_ms) {
+            const uint32_t dt_ms = now_ms - clock_updated_ms;
             if (clock_running) {
-              const uint32_t dt_ms = now_ms - clock_updated_ms;
               cycle_elapsed_ms += dt_ms;
-              id(program_runtime_ms) += dt_ms;
+              if (!id(freshcare_entered)) {
+                id(program_runtime_ms) += dt_ms;
+              }
             }
             clock_updated_ms = now_ms;
 
             const bool ui_standby = id(reg62_valid) && id(reg62_b10) == 0x01;
             const bool active = (id(reg60_s1) & 0x10) != 0;
+            const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
+            const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
             const bool paused = id(reg60_s2) == 0x20;
             const bool cycle_complete = id(reg60_s2) == 0x1F;
-            // Programs briefly unlock/clear bit 4 during startup while S[2]=<prog> and S[3]=0x00.
-            const bool startup_gap = id(was_running) &&
-                id(reg60_s2) != 0x00 && !cycle_complete && !paused && id(reg60_s3) == 0x00;
+            // Programs temporarily clear bit 4 (door lock) during startup Entrapment
+            // and for ~0.74 s on Pause -> Resume relock while S[2] holds active <prog>.
+            const bool running_hold = id(was_running) &&
+                id(reg60_s2) != 0x00 && !cycle_complete && !paused;
             const bool paused_hold = id(was_running) && paused;
-            if (!id(reg60_valid) || ui_standby || cycle_complete || (!active && !startup_gap && !paused_hold)) {
+            if (!id(reg60_valid) || ui_standby || cycle_complete || (!active && !running_hold && !paused_hold)) {
               clock_running = false;
               has_recent_jump = false;
+              has_recent_3f = false;
+              id(freshcare_entered) = false;
               id(was_running) = false;
               id(reg20_valid) = false;
               id(reg3f_valid) = false;
@@ -1790,21 +1902,34 @@ interval:
             if (clock_running) {
               if (!id(was_running)) {
                 id(program_runtime_ms) = 0;
+                id(freshcare_entered) = false;
               }
               id(was_running) = true;
+              if (freshcare_active) {
+                // Freeze Program Runtime at the finished wash duration once FreshCare+ begins.
+                id(freshcare_entered) = true;
+              }
             }
             if (!id(was_running)) {
               id(remaining_minutes) = id(nominal_program_minutes);
               return;
             }
-            if (estimate_budget_minutes <= 0) {
+            if (freshcare_active) {
+              estimate_budget_minutes = 1;
+            } else if (estimate_budget_minutes <= 0) {
               if (id(nominal_program_minutes) <= 0) return;
               estimate_budget_minutes = id(nominal_program_minutes);
             }
 
-            const int elapsed_ticks = static_cast<int>(cycle_elapsed_ms / ui_tick_ms);
-            int remaining = std::max(1, estimate_budget_minutes - elapsed_ticks);
-            id(remaining_minutes) = remaining;
+            // UI runs a free-running 60.76 s oscillator and suppresses decrements when
+            // S[1] bit 7 (TIMER_HOLD, e.g. rebalance) or bit 5 (FRESHCARE_ACTIVE) is set.
+            while (cycle_elapsed_ms >= ui_tick_ms) {
+              cycle_elapsed_ms -= ui_tick_ms;
+              if (!timer_hold && !freshcare_active && estimate_budget_minutes > 1) {
+                estimate_budget_minutes--;
+              }
+            }
+            id(remaining_minutes) = std::max(1, estimate_budget_minutes);
             if (clock_running && id(reg62_b9) == 0x09 && id(reg60_s3) == 0x03) {
               apply_remaining_jump(2);
             }
@@ -1813,27 +1938,39 @@ interval:
           auto accept_elapsed_sample = [&](const uint8_t *payload) {
             if (!clock_running || payload[0] != 0x9E || payload[1] != 0x2F) return;
             const uint16_t elapsed = (static_cast<uint16_t>(payload[2]) << 8) | payload[3];
+            const bool had_prev = id(reg20_valid);
+            const uint16_t prev_elapsed = id(reg20_elapsed_min);
             // Ignore pre-start/stale zero writes and identical retransmissions.
-            if (elapsed == 0 || (id(reg20_valid) && elapsed == id(reg20_elapsed_min))) return;
+            if (elapsed == 0 || (had_prev && elapsed == prev_elapsed)) return;
             id(reg20_valid) = true;
             id(reg20_elapsed_min) = elapsed;
             if (id(nominal_program_minutes) <= 0) return;
             const int corrected = std::max(1, id(nominal_program_minutes) - static_cast<int>(elapsed));
-            if (has_recent_jump && corrected == id(remaining_minutes) && (clock_updated_ms - last_jump_ms) <= 2000U) {
-              // Post-0x3F immediate Cmd 0x20 write (~44 ms after jump): preserve 60.76 s tick phase.
-              has_recent_jump = false;
+            const bool post_3f_jump = has_recent_3f && (clock_updated_ms - last_3f_ms) <= 2000U;
+            const bool post_known_jump = has_recent_jump && corrected == id(remaining_minutes) &&
+                (clock_updated_ms - last_jump_ms) <= 2000U;
+            const bool upward_jump = had_prev && elapsed < prev_elapsed;
+            const bool mid_minute_jump = had_prev && elapsed > static_cast<uint16_t>(prev_elapsed + 1U) &&
+                cycle_elapsed_ms > 2000U && cycle_elapsed_ms < 58000U;
+            has_recent_jump = false;
+            has_recent_3f = false;
+            estimate_budget_minutes = corrected;
+            id(remaining_minutes) = corrected;
+            if (post_3f_jump || post_known_jump || upward_jump || mid_minute_jump) {
+              // Post-0x3F or non-sequential Cmd 0x20 jump (upward or downward):
+              // update remaining immediately while preserving the unbroken 60.76 s UI tick phase.
               return;
             }
-            has_recent_jump = false;
-            // Cmd 0x20 is the authoritative UI minute tick: sync remaining bidirectionally
-            // and align the fallback tick phase to this packet unconditionally.
-            estimate_budget_minutes = corrected;
+            // Normal 60.76 s UI minute tick: align fallback phase directly to this packet.
             cycle_elapsed_ms = 0;
-            id(remaining_minutes) = corrected;
           };
 
           auto accept_progress_block = [&](const uint8_t *payload) {
-            const uint16_t step_mask = (static_cast<uint16_t>(payload[0]) << 8) | payload[1];
+            const uint32_t step_mask =
+                (static_cast<uint32_t>(payload[2]) << 24) |
+                (static_cast<uint32_t>(payload[3]) << 16) |
+                (static_cast<uint32_t>(payload[0]) << 8) |
+                static_cast<uint32_t>(payload[1]);
             const uint8_t prog_id = payload[4];
             const uint16_t elapsed_echo = (static_cast<uint16_t>(payload[10]) << 8) | payload[11];
             id(reg3f_valid) = true;
@@ -1841,9 +1978,11 @@ interval:
             id(reg3f_prog_id) = prog_id;
             id(reg3f_elapsed_echo) = elapsed_echo;
             if (!clock_running) return;
-            if (prog_id == 0x09 && step_mask == 0x000F) {
+            last_3f_ms = clock_updated_ms;
+            has_recent_3f = true;
+            if (prog_id == 0x09 && step_mask == 0x0000000FU) {
               apply_remaining_jump(2);
-            } else if (prog_id == 0x0B && step_mask == 0x07FF) {
+            } else if (prog_id == 0x0B && step_mask == 0x000007FFU) {
               apply_remaining_jump(5);
             }
           };
@@ -1920,6 +2059,15 @@ interval:
                       id(i2c_seg_crc_ok)++;
                       id(i2c_frame_has_valid_crc) = true;
                       id(i2c_last_activity_ms) = now_ms;
+                      if (plen == 0x28) {
+                        // Bytes +03..+05 encode ACU FW2 in packed BCD (e.g. 35 01 10 -> "35.01.10").
+                        char fw_buf[16];
+                        snprintf(fw_buf, sizeof(fw_buf), "%02X.%02X.%02X",
+                                 raw[i + 8], raw[i + 9], raw[i + 10]);
+                        if (id(acu_firmware_version).state != fw_buf) {
+                          id(acu_firmware_version).publish_state(fw_buf);
+                        }
+                      }
                       i += (total00 - 1);
                     }
                   }
@@ -2324,7 +2472,24 @@ button:
             - lambda: 'id(button_busy) = false;'
 
   - platform: template
-    name: "Start / Pause"
+    name: "Cancel Cycle (3s Power Hold)"
+    icon: "mdi:power-off"
+    web_server:
+      sorting_group_id: group_controls
+      sorting_weight: 15
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_pwr_trig
+            - delay: 3200ms
+            - output.turn_off: out_pwr_trig
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Start Pause"
     icon: "mdi:play-pause"
     web_server:
       sorting_group_id: group_controls
