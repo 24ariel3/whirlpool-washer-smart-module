@@ -706,6 +706,10 @@ globals:
     type: uint8_t
     restore_value: no
     initial_value: '0'
+  - id: reg62_b8
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
   - id: reg62_b9
     type: uint8_t
     restore_value: no
@@ -740,7 +744,7 @@ globals:
     type: uint16_t
     restore_value: no
     initial_value: '0'
-  # Remaining Time Countdown, Nominal Program Duration & Key Lock Tracking
+  # Remaining Time Countdown, Nominal Program Duration & Cycle Tracking
   - id: nominal_program_minutes
     type: int
     restore_value: no
@@ -761,14 +765,6 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
-  - id: key_lock_active
-    type: bool
-    restore_value: no
-    initial_value: 'false'
-  - id: clean_press_start_ms
-    type: uint32_t
-    restore_value: no
-    initial_value: '0'
 
 # ==============================================================================
 # 1. LIVE HARDWARE SENSORS (Physical Button Presses, Buzzer, & I2C Bus)
@@ -859,8 +855,11 @@ binary_sensor:
       sorting_group_id: group_selected_options
       sorting_weight: 60
     lambda: |-
-      if (!id(reg62_valid)) return false;
-      return id(reg62_b5) > 0x01;
+      if (id(reg62_valid) && id(reg62_b10) == 0x01) return false;
+      const bool b5_set = id(reg62_valid) && id(reg62_b5) > 0x01;
+      const bool s2_delay = id(reg60_valid) && id(reg60_s2) == 0x1E;
+      const bool s45_nonzero = id(reg60_valid) && (id(reg60_s4) != 0x00 || id(reg60_s5) != 0x00);
+      return b5_set || s2_delay || s45_nonzero;
 
   - platform: template
     name: "Key Lock"
@@ -870,7 +869,9 @@ binary_sensor:
       sorting_group_id: group_cycle_status
       sorting_weight: 80
     lambda: |-
-      return id(key_lock_active);
+      // Cmd 0x61/0x62 B[8] (verified in 40b62986): 0x01 = Unlocked, 0x02 = Locked.
+      if (!id(reg62_valid) || id(reg62_b10) == 0x01) return false;
+      return id(reg62_b8) == 0x02;
 
   - platform: template
     name: "Fault Active"
@@ -880,8 +881,10 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 10
     lambda: |-
+      // Unverified / Open: Cmd 0x60 S[4..5] carries uint16 BE Start Delay minutes (verified in 40b62986).
+      // Disabled until a live fault / h2o capture confirms fault wire transport (see protocol doc 4.7).
       if (!id(reg60_valid)) return false;
-      return id(reg60_s4) != 0x00;
+      return false;
 
   - platform: template
     name: "Water Filter Clogged"
@@ -892,10 +895,10 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 30
     lambda: |-
-      // Official Arcadia/WINDY F05/0x01: empty not reached or drain pump/filter blocked
-      // (F05/0x02 and F05/0x03 are linear pressure switch sensor off-range/frequency faults).
+      // Unverified / Open: S[4..5] carries Start Delay minutes (40b62986), not confirmed F05 faults.
+      // Disabled until live fault wire transport is verified (official table in protocol doc 4.7).
       if (!id(reg60_valid)) return false;
-      return id(reg60_s4) == 0x05 && (id(reg60_s5) == 0x00 || id(reg60_s5) == 0x01);
+      return false;
 
   - platform: template
     name: "No Water"
@@ -906,8 +909,7 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 40
     lambda: |-
-      // Provisional: On Arcadia/WINDY, F01 (0x01) is motor/inverter/triac/feedback (NOT No Water)
-      // and F16 (0x10) is drum lock. Recoverable h2o warning wire encoding awaits live tap-closed capture.
+      // Unverified / Open: Recoverable h2o warning wire encoding awaits live tap-closed capture.
       if (!id(reg60_valid)) return false;
       return false;
 
@@ -984,20 +986,6 @@ binary_sensor:
     filters:
       - delayed_on: 30ms
       - delayed_off: 30ms
-    on_press:
-      - lambda: |-
-          if (id(reg60_valid) && (!id(reg62_valid) || id(reg62_b10) != 0x01)) {
-            id(clean_press_start_ms) = millis();
-          } else {
-            id(clean_press_start_ms) = 0;
-          }
-    on_release:
-      - lambda: |-
-          if (id(reg60_valid) && (!id(reg62_valid) || id(reg62_b10) != 0x01) &&
-              id(clean_press_start_ms) != 0 && (millis() - id(clean_press_start_ms)) >= 2800) {
-            id(key_lock_active) = !id(key_lock_active);
-          }
-          id(clean_press_start_ms) = 0;
 
   - platform: gpio
     name: "Temperature Button Physical"
@@ -1136,10 +1124,14 @@ text_sensor:
       if (id(reg60_s2) == 0x1F) {
         return {"Complete"};
       }
+      if (id(reg60_s2) == 0x1E) {
+        return {"Start Delay"};
+      }
+      if (id(reg60_s2) == 0x20) {
+        return {"Paused"};
+      }
       bool active = (id(reg60_s1) & 0x10) != 0;
-      bool paused = (id(reg60_s2) == 0x20);
       if (active || id(was_running)) {
-        if (paused) return {"Paused"};
         if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+"};
         return {"Running"};
       }
@@ -1167,8 +1159,10 @@ text_sensor:
       if (p == 0x00 && id(reg60_valid)) {
         bool paused = (id(reg60_s2) == 0x20);
         bool complete = (id(reg60_s2) == 0x1F);
-        bool active = ((id(reg60_s1) & 0x10) != 0) || (id(reg60_s2) != 0x00 && !paused && !complete);
-        p = (active && !paused && !complete) ? id(reg60_s2) : id(reg60_s3);
+        bool start_delay = (id(reg60_s2) == 0x1E);
+        bool active = ((id(reg60_s1) & 0x10) != 0) ||
+            (id(reg60_s2) != 0x00 && !paused && !complete && !start_delay);
+        p = (active && !paused && !complete && !start_delay) ? id(reg60_s2) : id(reg60_s3);
       }
       switch (p) {
         case 0x01: return {"Mixed"};
@@ -1331,9 +1325,13 @@ text_sensor:
     lambda: |-
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return {"Off"};
       if (id(reg60_s2) == 0x1F) return {"Complete / End"};
+      if (id(reg60_s2) == 0x1E) return {"Waiting (Start Delay)"};
+      if (id(reg60_s2) == 0x20) {
+        const uint16_t delay_min = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+        return (!id(was_running) && delay_min > 0) ? "Paused (Start Delay)" : "Paused";
+      }
       bool active = (id(reg60_s1) & 0x10) != 0;
       if (!active && !id(was_running)) return {"Menu / Ready"};
-      if (id(reg60_s2) == 0x20) return {"Paused"};
       if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+ Tumbling"};
       uint8_t prog = id(reg62_b9);
       if (prog == 0x00 && id(reg60_s2) != 0x00) {
@@ -1413,121 +1411,14 @@ text_sensor:
           last = x;
           return x;
     lambda: |-
-      // Official Arcadia & WINDY Fault (S[4]) + Hex Sub-Code (S[5]) Reference Table.
-      if (!id(reg60_valid) || id(reg60_s4) == 0x00) {
+      // Unverified / Open: Cmd 0x60 S[4..5] carries uint16 BE Start Delay remaining minutes
+      // (verified across 0:30..24:00 in session 40b62986), not confirmed fault bytes.
+      // Official 68-entry Arcadia/WINDY fault reference is preserved in
+      // docs/whirlpool-windy-i2c-protocol.md Section 4.7 pending a live fault / h2o capture.
+      if (!id(reg60_valid)) {
         return {"None"};
       }
-      struct FaultEntry {
-        uint8_t f;
-        uint8_t sub;
-        const char *desc;
-      };
-      static constexpr FaultEntry kFaults[] = {
-        {0x01, 0x01, "Motor triac short circuit"},
-        {0x01, 0x02, "Motor triac diode mode"},
-        {0x01, 0x03, "Motor feedback fault"},
-        {0x01, 0x04, "Motor relay sticking / BP triac open"},
-        {0x01, 0x12, "Wash heater feedback fault"},
-        {0x01, 0x14, "Wash heater relay open / feedback short"},
-        {0x01, 0x21, "Drain pump feedback fault"},
-        {0x01, 0x23, "Drain pump triac open"},
-        {0x01, 0x24, "Drain pump triac diode mode"},
-        {0x01, 0x31, "Pressure switch full off range"},
-        {0x01, 0x32, "Pressure switch overflow out of range"},
-        {0x01, 0x33, "Pressure switch empty + overflow"},
-        {0x01, 0x41, "Dryer heater triac/relay open"},
-        {0x01, 0x42, "Dryer heater feedback fault"},
-        {0x01, 0x61, "Dryer fan feedback fault"},
-        {0x01, 0x63, "Dryer fan triac fault"},
-        {0x01, 0x64, "Dryer fan triac diode mode"},
-        {0x01, 0x81, "Inverter HW overcurrent trip"},
-        {0x01, 0x82, "Inverter offset fault (Ch U)"},
-        {0x01, 0x83, "Inverter offset fault (Ch V)"},
-        {0x01, 0x84, "Inverter offset fault (Ch W)"},
-        {0x01, 0x85, "Inverter BPM offset fault (Ch V)"},
-        {0x01, 0x86, "Inverter BPM offset fault (Ch W)"},
-        {0x01, 0x87, "Motor overcurrent protection"},
-        {0x01, 0x91, "Inverter overcurrent (Ch U)"},
-        {0x01, 0x92, "Inverter overcurrent (Ch V)"},
-        {0x01, 0x93, "Inverter overcurrent (Ch W)"},
-        {0x02, 0x01, "Motor tripped / relay / tacho fault"},
-        {0x02, 0x81, "Motor phase disconnected"},
-        {0x02, 0x82, "Overcurrent on one motor phase"},
-        {0x02, 0x83, "Low current on two motor phases"},
-        {0x02, 0x84, "No switching at motor start"},
-        {0x02, 0x85, "No tacho signal above distribution"},
-        {0x02, 0x86, "No drum revolution in 5s"},
-        {0x02, 0x87, "Motor stop not detected in 256s"},
-        {0x02, 0x88, "High-freq noise on motor signal"},
-        {0x02, 0x89, "Low-freq noise on motor signal"},
-        {0x02, 0x8A, "Motor overheating"},
-        {0x03, 0x01, "Wash NTC sensor short circuit"},
-        {0x03, 0x02, "Wash NTC sensor open circuit"},
-        {0x04, 0x01, "Water leakage (Aquastop)"},
-        {0x05, 0x01, "Drain pump jammed / empty not reached"},
-        {0x05, 0x02, "Linear pressure switch off range"},
-        {0x05, 0x03, "Linear pressure switch freq missing"},
-        {0x06, 0x01, "Door lock fail close / mains freq"},
-        {0x06, 0x02, "Door lock fail open / IMP triac"},
-        {0x07, 0x01, "Warning: Heater not wired / timeout"},
-        {0x08, 0x01, "Wash heater earth leakage / relay short"},
-        {0x08, 0x02, "Wash heater earth leakage / relay short"},
-        {0x09, 0x01, "Setting file error (Main PCB)"},
-        {0x09, 0x02, "Setting file error (UI PCB)"},
-        {0x09, 0x81, "CIM setting file checksum error"},
-        {0x09, 0x82, "CIM parameter count mismatch"},
-        {0x09, 0x83, "Setting file read failed 5x"},
-        {0x09, 0x91, "Setting file safety params invalid"},
-        {0x09, 0x92, "Setting file app params invalid"},
-        {0x09, 0x93, "Setting file app params invalid"},
-        {0x09, 0xA1, "Setting file safety table read failed"},
-        {0x09, 0xA2, "Setting file app table read failed"},
-        {0x0B, 0x01, "Drain pump open / triac short / diverter"},
-        {0x0C, 0x01, "UI / ACU communication error"},
-        {0x0D, 0x01, "Dryer NTC / fan jammed / condenser"},
-        {0x0D, 0x02, "Dryer NTC sensor open circuit"},
-        {0x0F, 0x01, "Dryer heater / diverter / pump / prewash"},
-        {0x0F, 0x02, "Diverter stuck dryer / heater ground"},
-        {0x10, 0x01, "Drum lock triac open / feedback"},
-        {0x12, 0x01, "No UART comm DSP / Main PCB"},
-        {0x13, 0x01, "Dryer fan motor / triac / relay"},
-      };
-      const uint8_t f = id(reg60_s4);
-      const uint8_t sub = id(reg60_s5);
-      char buf[96];
-      for (const auto &entry : kFaults) {
-        if (entry.f == f && entry.sub == sub) {
-          snprintf(buf, sizeof(buf), "F%02u (0x%02X) - %s", static_cast<unsigned>(f), sub, entry.desc);
-          return {buf};
-        }
-      }
-      const char *family = nullptr;
-      switch (f) {
-        case 0x01: family = "Motor / Inverter / Triac / Feedback"; break;
-        case 0x02: family = "Motor / Tachometer / Phase"; break;
-        case 0x03: family = "Wash NTC Temp Sensor"; break;
-        case 0x04: family = "Water Leakage (Aquastop)"; break;
-        case 0x05: family = "Drain / Pressure Switch"; break;
-        case 0x06: family = "Door Lock"; break;
-        case 0x07: family = "Warning: Heater Timeout"; break;
-        case 0x08: family = "Wash Heating Element"; break;
-        case 0x09: family = "Setting File / EEPROM"; break;
-        case 0x0B: family = "Drain Pump / Diverter"; break;
-        case 0x0C: family = "UI / ACU Comm Error"; break;
-        case 0x0D: family = "Dryer NTC / Fan"; break;
-        case 0x0F: family = "Dryer Heater / Diverter / Pump"; break;
-        case 0x10: family = "Drum Lock"; break;
-        case 0x12: family = "DSP / Main PCB UART Error"; break;
-        case 0x13: family = "Dryer Fan Motor"; break;
-        default: break;
-      }
-      if (family != nullptr) {
-        snprintf(buf, sizeof(buf), "F%02u (0x%02X) - %s", static_cast<unsigned>(f), sub, family);
-      } else {
-        snprintf(buf, sizeof(buf), "F%02u (0x%02X, Sub 0x%02X) - Call Service",
-                 static_cast<unsigned>(f), f, sub);
-      }
-      return {buf};
+      return {"None"};
 
   - platform: template
     name: "Remaining Time Formatted"
@@ -1577,6 +1468,36 @@ text_sensor:
       unsigned secs = total_sec % 60U;
       char buf[16];
       snprintf(buf, sizeof(buf), "%02u:%02u:%02u", hrs, mins, secs);
+      return {buf};
+
+  - platform: template
+    name: "Start Delay Remaining Formatted"
+    id: start_delay_remaining_hhmm
+    icon: "mdi:clock-start"
+    update_interval: 1s
+    web_server:
+      sorting_group_id: group_cycle_status
+      sorting_weight: 46
+    filters:
+      - lambda: |-
+          static std::string last;
+          static bool init = false;
+          if (init && last == x) return {};
+          init = true;
+          last = x;
+          return x;
+    lambda: |-
+      // Cmd 0x60 S[4..5] (uint16 BE, verified in 40b62986): live ACU Start Delay countdown.
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) {
+        return {"0:00"};
+      }
+      uint16_t mins = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+      if (mins == 0) {
+        return {"0:00"};
+      }
+      char buf[16];
+      snprintf(buf, sizeof(buf), "%u:%02u",
+               static_cast<unsigned>(mins / 60U), static_cast<unsigned>(mins % 60U));
       return {buf};
 
   - platform: template
@@ -1715,6 +1636,29 @@ sensor:
       return id(remaining_minutes);
 
   - platform: template
+    name: "Start Delay Remaining"
+    id: start_delay_remaining_minutes
+    unit_of_measurement: "min"
+    icon: "mdi:clock-start"
+    accuracy_decimals: 0
+    update_interval: 1s
+    web_server:
+      sorting_group_id: group_cycle_status
+      sorting_weight: 47
+    filters:
+      - lambda: |-
+          static float last = NAN;
+          static bool init = false;
+          if (init && ((std::isnan(x) && std::isnan(last)) || x == last)) return {};
+          init = true;
+          last = x;
+          return x;
+    lambda: |-
+      // Cmd 0x60 S[4..5] (uint16 BE, verified in 40b62986): live ACU Start Delay countdown in minutes.
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return 0.0f;
+      return static_cast<float>((static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5));
+
+  - platform: template
     name: "Cycle Progress"
     id: cycle_progress
     unit_of_measurement: "%"
@@ -1808,9 +1752,9 @@ sensor:
           last = x;
           return x;
     lambda: |-
-      // Panel steps: 0:30..10:00 in 0:30 steps (1..20), then 11:00..24:00 in 1:00 steps (21..34).
-      // Provisional B[5] step-index mapping pending live Start Delay click-sweep capture.
-      if (!id(reg62_valid) || id(reg62_b5) <= 0x01) return 0.0f;
+      // Verified across all 35 B[5] steps in session 40b62986:
+      // 0x01=Off, 0x02..0x15=0:30..10:00 (0.5h steps), 0x16..0x23=11:00..24:00 (1.0h steps).
+      if (!id(reg62_valid) || id(reg62_b10) == 0x01 || id(reg62_b5) <= 0x01) return 0.0f;
       int step = static_cast<int>(id(reg62_b5)) - 1;
       if (step <= 20) return step * 0.5f;
       return static_cast<float>(step - 10);
@@ -1875,13 +1819,14 @@ interval:
             const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
             const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
             const bool paused = id(reg60_s2) == 0x20;
+            const bool start_delay = id(reg60_s2) == 0x1E;
             const bool cycle_complete = id(reg60_s2) == 0x1F;
             // Programs temporarily clear bit 4 (door lock) during startup Entrapment
             // and for ~0.74 s on Pause -> Resume relock while S[2] holds active <prog>.
             const bool running_hold = id(was_running) &&
-                id(reg60_s2) != 0x00 && !cycle_complete && !paused;
+                id(reg60_s2) != 0x00 && !cycle_complete && !paused && !start_delay;
             const bool paused_hold = id(was_running) && paused;
-            if (!id(reg60_valid) || ui_standby || cycle_complete || (!active && !running_hold && !paused_hold)) {
+            if (!id(reg60_valid) || ui_standby || cycle_complete || start_delay || (!active && !running_hold && !paused_hold)) {
               clock_running = false;
               has_recent_jump = false;
               has_recent_3f = false;
@@ -2106,6 +2051,7 @@ interval:
                       id(reg62_b3) = raw[i + 8];
                       id(reg62_b4) = raw[i + 9];
                       id(reg62_b5) = raw[i + 10];
+                      id(reg62_b8) = raw[i + 13];
                       id(reg62_b9) = raw[i + 14];
                       id(reg62_b10) = raw[i + 15];
                       id(nominal_program_minutes) = compute_nominal_minutes(
@@ -2138,8 +2084,7 @@ interval:
                         id(reg3f_valid) = false;
                         id(nominal_program_minutes) = 0;
                         id(program_runtime_ms) = 0;
-                        id(key_lock_active) = false;
-                        id(clean_press_start_ms) = 0;
+                        id(reg62_b8) = 0;
                         update_cycle_clock(now_ms);
                       }
                       char hex_aux[96];
@@ -2214,8 +2159,7 @@ interval:
             id(reg3f_valid) = false;
             id(nominal_program_minutes) = 0;
             id(program_runtime_ms) = 0;
-            id(key_lock_active) = false;
-            id(clean_press_start_ms) = 0;
+            id(reg62_b8) = 0;
           }
           update_cycle_clock(now);
 
@@ -2571,9 +2515,7 @@ button:
             - output.turn_on: out_clean_lock
             - delay: 3200ms
             - output.turn_off: out_clean_lock
-            - lambda: |-
-                id(key_lock_active) = !id(key_lock_active);
-                id(button_busy) = false;
+            - lambda: 'id(button_busy) = false;'
 
   - platform: template
     name: "Temperature"
