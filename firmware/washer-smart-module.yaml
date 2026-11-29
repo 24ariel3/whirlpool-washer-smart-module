@@ -855,10 +855,13 @@ binary_sensor:
       sorting_group_id: group_selected_options
       sorting_weight: 60
     lambda: |-
+      // Gate S[4..5] on B[5] > 0x01 (or S[2] == 0x1E) so stale ACU S[4..5] retained across
+      // standby after an aborted Start Delay does not blip on warm wake (session 13974f7d).
       if (id(reg62_valid) && id(reg62_b10) == 0x01) return false;
       const bool b5_set = id(reg62_valid) && id(reg62_b5) > 0x01;
       const bool s2_delay = id(reg60_valid) && id(reg60_s2) == 0x1E;
-      const bool s45_nonzero = id(reg60_valid) && (id(reg60_s4) != 0x00 || id(reg60_s5) != 0x00);
+      const bool delay_enabled = !id(reg62_valid) || b5_set || s2_delay;
+      const bool s45_nonzero = id(reg60_valid) && delay_enabled && (id(reg60_s4) != 0x00 || id(reg60_s5) != 0x00);
       return b5_set || s2_delay || s45_nonzero;
 
   - platform: template
@@ -881,10 +884,11 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 10
     lambda: |-
-      // Unverified / Open: Cmd 0x60 S[4..5] carries uint16 BE Start Delay minutes (verified in 40b62986).
-      // Disabled until a live fault / h2o capture confirms fault wire transport (see protocol doc 4.7).
-      if (!id(reg60_valid)) return false;
-      return false;
+      // Cmd 0x60 S[1] bit 2 (0x04) = recoverable h2o (No Water) warning (verified in 3bed8f02).
+      // Gate on !standby && S[2] != 0x00 because ACU latches S[1]=0x1C across post-cancel standby.
+      // F01-F19 hard-fault wire transport remains Unverified / Open (see protocol doc 4.7).
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      return id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0;
 
   - platform: template
     name: "Water Filter Clogged"
@@ -896,7 +900,7 @@ binary_sensor:
       sorting_weight: 30
     lambda: |-
       // Unverified / Open: S[4..5] carries Start Delay minutes (40b62986), not confirmed F05 faults.
-      // Disabled until live fault wire transport is verified (official table in protocol doc 4.7).
+      // Disabled until live drain/filter fault wire transport is verified (protocol doc 4.7).
       if (!id(reg60_valid)) return false;
       return false;
 
@@ -909,9 +913,10 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 40
     lambda: |-
-      // Unverified / Open: Recoverable h2o warning wire encoding awaits live tap-closed capture.
-      if (!id(reg60_valid)) return false;
-      return false;
+      // Cmd 0x60 S[1] bit 2 (0x04) = No Water / h2o warning (video- & wire-verified in 3bed8f02).
+      // Gate on !standby && S[2] != 0x00 because ACU keeps S[1]=0x1C latched in post-cancel standby.
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      return id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0;
 
   - platform: gpio
     name: "Power Button Physical"
@@ -1124,13 +1129,18 @@ text_sensor:
       if (id(reg60_s2) == 0x1F) {
         return {"Complete"};
       }
+      if (id(reg60_s2) == 0x1D) {
+        return {"Demo Mode"};
+      }
       if (id(reg60_s2) == 0x1E) {
         return {"Start Delay"};
       }
       if (id(reg60_s2) == 0x20) {
         return {"Paused"};
       }
-      bool active = (id(reg60_s1) & 0x10) != 0;
+      // Require S[2] != 0x00: thermal door lock (S[1] bit 4) stays ON for ~12 s after aborting
+      // a locked cycle and can persist into normal Idle boot (verified in session 32e77399).
+      bool active = (id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00;
       if (active || id(was_running)) {
         if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+"};
         return {"Running"};
@@ -1160,9 +1170,10 @@ text_sensor:
         bool paused = (id(reg60_s2) == 0x20);
         bool complete = (id(reg60_s2) == 0x1F);
         bool start_delay = (id(reg60_s2) == 0x1E);
-        bool active = ((id(reg60_s1) & 0x10) != 0) ||
-            (id(reg60_s2) != 0x00 && !paused && !complete && !start_delay);
-        p = (active && !paused && !complete && !start_delay) ? id(reg60_s2) : id(reg60_s3);
+        bool demo_mode = (id(reg60_s2) == 0x1D);
+        bool active = ((id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00) ||
+            (id(reg60_s2) != 0x00 && !paused && !complete && !start_delay && !demo_mode);
+        p = (active && !paused && !complete && !start_delay && !demo_mode) ? id(reg60_s2) : id(reg60_s3);
       }
       switch (p) {
         case 0x01: return {"Mixed"};
@@ -1325,12 +1336,23 @@ text_sensor:
     lambda: |-
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return {"Off"};
       if (id(reg60_s2) == 0x1F) return {"Complete / End"};
+      if (id(reg60_s2) == 0x1D) {
+        // Video-verified in session 32e77399: S[3] advances 00 (Wash) -> 01 (Rinse) at +30.0 s.
+        if (id(reg60_s3) == 0x00) return {"Demo Mode (Wash)"};
+        if (id(reg60_s3) == 0x01) return {"Demo Mode (Rinse)"};
+        return {"Demo Mode (dOn)"};
+      }
       if (id(reg60_s2) == 0x1E) return {"Waiting (Start Delay)"};
       if (id(reg60_s2) == 0x20) {
-        const uint16_t delay_min = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+        if ((id(reg60_s1) & 0x04) != 0) return {"Paused (No Water - h2o)"};
+        if (id(reg60_s3) == 0x1D) return {"Paused (Demo Mode)"};
+        const bool delay_enabled = !id(reg62_valid) || id(reg62_b5) > 0x01;
+        const uint16_t delay_min = delay_enabled
+            ? ((static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5))
+            : 0U;
         return (!id(was_running) && delay_min > 0) ? "Paused (Start Delay)" : "Paused";
       }
-      bool active = (id(reg60_s1) & 0x10) != 0;
+      bool active = (id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00;
       if (!active && !id(was_running)) return {"Menu / Ready"};
       if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+ Tumbling"};
       uint8_t prog = id(reg62_b9);
@@ -1411,12 +1433,14 @@ text_sensor:
           last = x;
           return x;
     lambda: |-
-      // Unverified / Open: Cmd 0x60 S[4..5] carries uint16 BE Start Delay remaining minutes
-      // (verified across 0:30..24:00 in session 40b62986), not confirmed fault bytes.
-      // Official 68-entry Arcadia/WINDY fault reference is preserved in
-      // docs/whirlpool-windy-i2c-protocol.md Section 4.7 pending a live fault / h2o capture.
-      if (!id(reg60_valid)) {
+      // Cmd 0x60 S[1] bit 2 (0x04) = recoverable h2o (No Water) warning (verified in 3bed8f02).
+      // Gate on !standby && S[2] != 0x00 because ACU latches S[1]=0x1C across post-cancel standby.
+      // Official 68-entry F01-F19 hard-fault wire transport remains Unverified / Open (protocol doc 4.7).
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) {
         return {"None"};
+      }
+      if (id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0) {
+        return {"h2o (No Water)"};
       }
       return {"None"};
 
@@ -1488,7 +1512,11 @@ text_sensor:
           return x;
     lambda: |-
       // Cmd 0x60 S[4..5] (uint16 BE, verified in 40b62986): live ACU Start Delay countdown.
+      // Suppress stale ACU S[4..5] on warm wake when B[5] == 0x01 and S[2] != 0x1E (session 13974f7d).
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) {
+        return {"0:00"};
+      }
+      if (id(reg62_valid) && id(reg62_b5) <= 0x01 && id(reg60_s2) != 0x1E) {
         return {"0:00"};
       }
       uint16_t mins = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
@@ -1655,7 +1683,9 @@ sensor:
           return x;
     lambda: |-
       // Cmd 0x60 S[4..5] (uint16 BE, verified in 40b62986): live ACU Start Delay countdown in minutes.
+      // Suppress stale ACU S[4..5] on warm wake when B[5] == 0x01 and S[2] != 0x1E (session 13974f7d).
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return 0.0f;
+      if (id(reg62_valid) && id(reg62_b5) <= 0x01 && id(reg60_s2) != 0x1E) return 0.0f;
       return static_cast<float>((static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5));
 
   - platform: template
@@ -1815,18 +1845,22 @@ interval:
             clock_updated_ms = now_ms;
 
             const bool ui_standby = id(reg62_valid) && id(reg62_b10) == 0x01;
-            const bool active = (id(reg60_s1) & 0x10) != 0;
+            // Require S[2] != 0x00 so post-abort thermal door-lock cooldown (~12 s, S[1]=0x18)
+            // during Idle/Menu does not falsely start was_running / program_runtime_ms (32e77399).
+            const bool active = (id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00;
             const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
             const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
             const bool paused = id(reg60_s2) == 0x20;
+            const bool demo_mode = id(reg60_s2) == 0x1D;
             const bool start_delay = id(reg60_s2) == 0x1E;
             const bool cycle_complete = id(reg60_s2) == 0x1F;
             // Programs temporarily clear bit 4 (door lock) during startup Entrapment
             // and for ~0.74 s on Pause -> Resume relock while S[2] holds active <prog>.
             const bool running_hold = id(was_running) &&
-                id(reg60_s2) != 0x00 && !cycle_complete && !paused && !start_delay;
+                id(reg60_s2) != 0x00 && !cycle_complete && !paused && !start_delay && !demo_mode;
             const bool paused_hold = id(was_running) && paused;
-            if (!id(reg60_valid) || ui_standby || cycle_complete || start_delay || (!active && !running_hold && !paused_hold)) {
+            if (!id(reg60_valid) || ui_standby || cycle_complete || start_delay || demo_mode ||
+                (!active && !running_hold && !paused_hold)) {
               clock_running = false;
               has_recent_jump = false;
               has_recent_3f = false;
@@ -2076,8 +2110,10 @@ interval:
                     } else if (plen > 1 && cmd != 0x60 && cmd != 0x61 && cmd != 0x62) {
                       if (ch == 0x01 && cmd == 0x3F && plen == 0x0C) {
                         accept_progress_block(raw + i + 5);
-                      } else if (ch == 0x01 && cmd == 0x5F) {
-                        // UI -> ACU final sleep / power-down command (30.8 s after Power Off).
+                      } else if (ch == 0x01 && cmd == 0x5F && plen == 0x02 &&
+                                 raw[i + 5] == 0x01 && raw[i + 6] == 0x06) {
+                        // UI -> ACU final sleep / power-down command (01 06, ~30.8 s after Power Off).
+                        // Ignore warm-wake / sleep-cancel payload 01 07 (verified in session 13974f7d).
                         id(reg62_b10) = 0x01;
                         id(reg60_valid) = false;
                         id(reg62_valid) = false;
@@ -2614,6 +2650,47 @@ button:
                 // Restore GPIO13 back to pure High-Z input mode
                 gpio_set_direction(GPIO_NUM_13, GPIO_MODE_INPUT);
                 id(button_busy) = false;
+
+  - platform: template
+    name: "Demo Mode Dual Hold (10s)"
+    icon: "mdi:presentation"
+    entity_category: diagnostic
+    web_server:
+      sorting_group_id: group_diagnostics
+      sorting_weight: 135
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_pwr_trig
+            - output.turn_on: out_start_pause
+            - delay: 10500ms
+            - output.turn_off: out_start_pause
+            - output.turn_off: out_pwr_trig
+            - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Demo Mode Exit Hold (3.5s)"
+    icon: "mdi:presentation-play"
+    entity_category: diagnostic
+    web_server:
+      sorting_group_id: group_diagnostics
+      sorting_weight: 136
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - lambda: 'id(button_busy) = true;'
+            - output.turn_on: out_start_pause
+            - delay: 150ms
+            - output.turn_on: out_pwr_trig
+            - delay: 3500ms
+            - output.turn_off: out_pwr_trig
+            - output.turn_off: out_start_pause
+            - lambda: 'id(button_busy) = false;'
 
   - platform: restart
     name: "Restart Controller"
