@@ -744,6 +744,43 @@ globals:
     type: uint16_t
     restore_value: no
     initial_value: '0'
+  # Cmd 0x49-advertised ACU Last Fault RAM pointers & Cmd 0x3F 1-byte fault reads (session 279da929)
+  - id: acu_last_fault_addr
+    type: uint16_t
+    restore_value: no
+    initial_value: '0x3194'
+  - id: acu_last_fault_aux_addr
+    type: uint16_t
+    restore_value: no
+    initial_value: '0x27F0'
+  - id: reg3f_req_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: reg3f_req_start
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: reg3f_req_end
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_fault_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: last_fault_code
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: last_fault_aux_valid
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: last_fault_aux
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
   # Remaining Time Countdown, Nominal Program Duration & Cycle Tracking
   - id: nominal_program_minutes
     type: int
@@ -917,6 +954,24 @@ binary_sensor:
       // Gate on !standby && S[2] != 0x00 because ACU keeps S[1]=0x1C latched in post-cancel standby.
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
       return id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0;
+
+  - platform: template
+    name: "Unverified Alert Flag"
+    id: unverified_alert_flag
+    icon: "mdi:alert-decagram-outline"
+    entity_category: diagnostic
+    web_server:
+      sorting_group_id: group_faults
+      sorting_weight: 50
+    lambda: |-
+      // Diagnostic watcher for never-observed S[1] bits (6, 1, 0 = mask 0x43) or unseen S[2]
+      // states outside 0x00..0x10 and 0x1C..0x20. Keeps speculative alarms out of Fault Active
+      // while surfacing any real hard-fault or clogged-filter wire flag immediately.
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      const bool unknown_s1 = (id(reg60_s1) & 0x43) != 0;
+      const uint8_t s2 = id(reg60_s2);
+      const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x1C && s2 <= 0x20);
+      return unknown_s1 || !known_s2;
 
   - platform: gpio
     name: "Power Button Physical"
@@ -1129,6 +1184,9 @@ text_sensor:
       if (id(reg60_s2) == 0x1F) {
         return {"Complete"};
       }
+      if (id(reg60_s2) == 0x1C) {
+        return {"Autotest / Service"};
+      }
       if (id(reg60_s2) == 0x1D) {
         return {"Demo Mode"};
       }
@@ -1171,9 +1229,10 @@ text_sensor:
         bool complete = (id(reg60_s2) == 0x1F);
         bool start_delay = (id(reg60_s2) == 0x1E);
         bool demo_mode = (id(reg60_s2) == 0x1D);
+        bool autotest_mode = (id(reg60_s2) == 0x1C);
         bool active = ((id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00) ||
-            (id(reg60_s2) != 0x00 && !paused && !complete && !start_delay && !demo_mode);
-        p = (active && !paused && !complete && !start_delay && !demo_mode) ? id(reg60_s2) : id(reg60_s3);
+            (id(reg60_s2) != 0x00 && !paused && !complete && !start_delay && !demo_mode && !autotest_mode);
+        p = (active && !paused && !complete && !start_delay && !demo_mode && !autotest_mode) ? id(reg60_s2) : id(reg60_s3);
       }
       switch (p) {
         case 0x01: return {"Mixed"};
@@ -1336,6 +1395,22 @@ text_sensor:
     lambda: |-
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return {"Off"};
       if (id(reg60_s2) == 0x1F) return {"Complete / End"};
+      if (id(reg60_s2) == 0x1C) {
+        // Video-verified in session 279da929: 0x00 lamp test/init, 0x01..0x02 pre-check,
+        // 0x04 = 20.06 s Last Fault playback (Cmd 0x3F 0x3194), 0x03 = actuator test (9.5 min).
+        switch (id(reg60_s3)) {
+          case 0x00: return {"Autotest (Lamp Test)"};
+          case 0x01:
+          case 0x02: return {"Autotest (Pre-Check)"};
+          case 0x03: return {"Autotest (Actuators)"};
+          case 0x04: return {"Autotest (Last Fault)"};
+          default: {
+            char buf[28];
+            snprintf(buf, sizeof(buf), "Autotest (Step 0x%02X)", id(reg60_s3));
+            return {buf};
+          }
+        }
+      }
       if (id(reg60_s2) == 0x1D) {
         // Video-verified in session 32e77399: S[3] advances 00 (Wash) -> 01 (Rinse) at +30.0 s.
         if (id(reg60_s3) == 0x00) return {"Demo Mode (Wash)"};
@@ -1345,6 +1420,7 @@ text_sensor:
       if (id(reg60_s2) == 0x1E) return {"Waiting (Start Delay)"};
       if (id(reg60_s2) == 0x20) {
         if ((id(reg60_s1) & 0x04) != 0) return {"Paused (No Water - h2o)"};
+        if (id(reg60_s3) == 0x1C) return {"Paused (Autotest)"};
         if (id(reg60_s3) == 0x1D) return {"Paused (Demo Mode)"};
         const bool delay_enabled = !id(reg62_valid) || id(reg62_b5) > 0x01;
         const uint16_t delay_min = delay_enabled
@@ -1443,6 +1519,41 @@ text_sensor:
         return {"h2o (No Water)"};
       }
       return {"None"};
+
+  - platform: template
+    name: "Last Stored Fault"
+    id: last_stored_fault
+    icon: "mdi:history"
+    entity_category: diagnostic
+    update_interval: 1s
+    web_server:
+      sorting_group_id: group_faults
+      sorting_weight: 25
+    filters:
+      - lambda: |-
+          static std::string last;
+          static bool init = false;
+          if (init && last == x) return {};
+          init = true;
+          last = x;
+          return x;
+    lambda: |-
+      // Captured passively when UI reads ACU RAM 0x3194 (+ 0x27F0 aux) via Cmd 0x3F
+      // (addresses advertised in Cmd 0x49 ID[26..29]; verified in session 279da929: 0x14 -> F20).
+      if (!id(last_fault_valid)) return {"Unavailable"};
+      if (id(last_fault_code) == 0x00) return {"None"};
+      char buf[32];
+      if (id(last_fault_aux_valid)) {
+        snprintf(buf, sizeof(buf), "F%02u (0x%02X, aux 0x%02X)",
+                 static_cast<unsigned>(id(last_fault_code)),
+                 static_cast<unsigned>(id(last_fault_code)),
+                 static_cast<unsigned>(id(last_fault_aux)));
+      } else {
+        snprintf(buf, sizeof(buf), "F%02u (0x%02X)",
+                 static_cast<unsigned>(id(last_fault_code)),
+                 static_cast<unsigned>(id(last_fault_code)));
+      }
+      return {buf};
 
   - platform: template
     name: "Remaining Time Formatted"
@@ -1851,15 +1962,16 @@ interval:
             const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
             const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
             const bool paused = id(reg60_s2) == 0x20;
+            const bool autotest_mode = id(reg60_s2) == 0x1C;
             const bool demo_mode = id(reg60_s2) == 0x1D;
             const bool start_delay = id(reg60_s2) == 0x1E;
             const bool cycle_complete = id(reg60_s2) == 0x1F;
             // Programs temporarily clear bit 4 (door lock) during startup Entrapment
             // and for ~0.74 s on Pause -> Resume relock while S[2] holds active <prog>.
             const bool running_hold = id(was_running) &&
-                id(reg60_s2) != 0x00 && !cycle_complete && !paused && !start_delay && !demo_mode;
+                id(reg60_s2) != 0x00 && !cycle_complete && !paused && !start_delay && !demo_mode && !autotest_mode;
             const bool paused_hold = id(was_running) && paused;
-            if (!id(reg60_valid) || ui_standby || cycle_complete || start_delay || demo_mode ||
+            if (!id(reg60_valid) || ui_standby || cycle_complete || start_delay || demo_mode || autotest_mode ||
                 (!active && !running_hold && !paused_hold)) {
               clock_running = false;
               has_recent_jump = false;
@@ -1867,10 +1979,14 @@ interval:
               id(freshcare_entered) = false;
               id(was_running) = false;
               id(reg20_valid) = false;
-              id(reg3f_valid) = false;
+              if (!autotest_mode) {
+                id(reg3f_valid) = false;
+              }
               cycle_elapsed_ms = 0;
               estimate_budget_minutes = 0;
-              id(remaining_minutes) = (id(reg60_valid) && !ui_standby && !cycle_complete) ? id(nominal_program_minutes) : 0;
+              id(remaining_minutes) = (id(reg60_valid) && !ui_standby && !cycle_complete && !autotest_mode)
+                  ? id(nominal_program_minutes)
+                  : 0;
               if (!id(reg60_valid) || ui_standby || !cycle_complete) {
                 id(program_runtime_ms) = 0;
               }
@@ -2046,6 +2162,15 @@ interval:
                         if (id(acu_firmware_version).state != fw_buf) {
                           id(acu_firmware_version).publish_state(fw_buf);
                         }
+                        // Bytes +26..+27 (0x3194) & +28..+29 (0x27F0) advertise ACU Last Fault RAM pointers (279da929).
+                        uint16_t fault_addr = (static_cast<uint16_t>(raw[i + 31]) << 8) | raw[i + 32];
+                        uint16_t aux_addr = (static_cast<uint16_t>(raw[i + 33]) << 8) | raw[i + 34];
+                        if (fault_addr != 0x0000U && fault_addr != 0xFFFFU) {
+                          id(acu_last_fault_addr) = fault_addr;
+                        }
+                        if (aux_addr != 0x0000U && aux_addr != 0xFFFFU) {
+                          id(acu_last_fault_aux_addr) = aux_addr;
+                        }
                       }
                       i += (total00 - 1);
                     }
@@ -2107,17 +2232,45 @@ interval:
                       if (id(decoded_aux_hex).state != hex20) {
                         id(decoded_aux_hex).publish_state(hex20);
                       }
-                    } else if (plen > 1 && cmd != 0x60 && cmd != 0x61 && cmd != 0x62) {
+                    } else if ((plen > 1 || (ch == 0x01 && cmd == 0x3F && plen == 0x01)) &&
+                               cmd != 0x60 && cmd != 0x61 && cmd != 0x62) {
                       if (ch == 0x01 && cmd == 0x3F && plen == 0x0C) {
+                        id(reg3f_req_valid) = false;
                         accept_progress_block(raw + i + 5);
+                      } else if (ch == 0x01 && cmd == 0x3F && plen == 0x04) {
+                        // Capture 1-byte Cmd 0x3F single-address requests (START == END, uint16 LE)
+                        // such as 94 31 94 31 (0x3194) and F0 27 F0 27 (0x27F0) verified in 279da929.
+                        uint16_t req_start = static_cast<uint16_t>(raw[i + 5]) | (static_cast<uint16_t>(raw[i + 6]) << 8);
+                        uint16_t req_end = static_cast<uint16_t>(raw[i + 7]) | (static_cast<uint16_t>(raw[i + 8]) << 8);
+                        if (req_start == req_end) {
+                          id(reg3f_req_valid) = true;
+                          id(reg3f_req_start) = req_start;
+                          id(reg3f_req_end) = req_end;
+                        } else {
+                          id(reg3f_req_valid) = false;
+                        }
+                      } else if (ch == 0x01 && cmd == 0x3F && plen == 0x01 &&
+                                 id(reg3f_req_valid) && id(reg3f_req_start) == id(reg3f_req_end)) {
+                        uint16_t addr = id(reg3f_req_start);
+                        uint8_t val = raw[i + 5];
+                        id(reg3f_req_valid) = false;
+                        if (addr == id(acu_last_fault_addr)) {
+                          id(last_fault_valid) = true;
+                          id(last_fault_code) = val;
+                          id(last_fault_aux_valid) = false;
+                        } else if (addr == id(acu_last_fault_aux_addr)) {
+                          id(last_fault_aux_valid) = true;
+                          id(last_fault_aux) = val;
+                        }
                       } else if (ch == 0x01 && cmd == 0x5F && plen == 0x02 &&
                                  raw[i + 5] == 0x01 && raw[i + 6] == 0x06) {
-                        // UI -> ACU final sleep / power-down command (01 06, ~30.8 s after Power Off).
-                        // Ignore warm-wake / sleep-cancel payload 01 07 (verified in session 13974f7d).
+                        // UI -> ACU final sleep / power-down command (01 06, ~30.8 s after door unlock).
+                        // Ignore warm-wake (01 07, 13974f7d) and Autotest service signal (01 04, 279da929).
                         id(reg62_b10) = 0x01;
                         id(reg60_valid) = false;
                         id(reg62_valid) = false;
                         id(reg3f_valid) = false;
+                        id(reg3f_req_valid) = false;
                         id(nominal_program_minutes) = 0;
                         id(program_runtime_ms) = 0;
                         id(reg62_b8) = 0;
@@ -2193,6 +2346,7 @@ interval:
             id(reg62_valid) = false;
             id(reg62_b10) = 0;
             id(reg3f_valid) = false;
+            id(reg3f_req_valid) = false;
             id(nominal_program_minutes) = 0;
             id(program_runtime_ms) = 0;
             id(reg62_b8) = 0;

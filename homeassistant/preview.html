@@ -1,0 +1,1030 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Whirlpool FFB 8248 BV IL — Home Assistant Panel Simulator</title>
+  <style>
+    :root {
+      --page-bg: #eef2f6;
+      --panel-bg: #ffffff;
+      --panel-border: rgba(15, 23, 42, 0.12);
+      --text-main: #0f172a;
+      --text-muted: #475569;
+      /* Home Assistant Light Theme tokens */
+      --ha-card-background: #ffffff;
+      --card-background-color: #ffffff;
+      --primary-text-color: #1e242b;
+      --secondary-text-color: #5f6c7b;
+      --divider-color: rgba(15, 23, 42, 0.14);
+      --primary-color: #0284c7;
+      --ha-card-border-radius: 14px;
+      --ha-card-box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+    }
+
+    body.ha-dark {
+      --page-bg: #0f1218;
+      --panel-bg: #171c26;
+      --panel-border: rgba(255, 255, 255, 0.1);
+      --text-main: #f1f5f9;
+      --text-muted: #94a3b8;
+      /* Home Assistant Dark Theme tokens */
+      --ha-card-background: #1c212b;
+      --card-background-color: #1c212b;
+      --primary-text-color: #f1f5f9;
+      --secondary-text-color: #94a3b8;
+      --divider-color: rgba(255, 255, 255, 0.12);
+      --primary-color: #38bdf8;
+      --ha-card-box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--page-bg);
+      color: var(--text-main);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    .studio {
+      max-width: 1180px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .file-warning {
+      display: none;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #f59e0b;
+      font-size: 0.88rem;
+    }
+    .file-warning code {
+      background: rgba(0,0,0,0.08);
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    .header-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+    }
+
+    .header-bar h1 {
+      margin: 0;
+      font-size: 1.08rem;
+      font-weight: 700;
+    }
+
+    .header-bar p {
+      margin: 2px 0 0;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .seg-group button, .ctrl-select {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-main);
+      padding: 6px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .seg-group button + button {
+      border-left: 1px solid var(--panel-border);
+    }
+
+    .seg-group button.active {
+      background: var(--primary-color);
+      color: #ffffff;
+    }
+
+    .ctrl-select {
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      background: var(--panel-bg);
+    }
+
+    .chk-lbl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--panel-border);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .stage-wrap {
+      display: flex;
+      justify-content: center;
+      padding: 14px;
+      border-radius: 14px;
+      border: 1px dashed var(--panel-border);
+      background: rgba(127, 138, 150, 0.05);
+      overflow-x: auto;
+    }
+
+    #viewport {
+      width: 820px;
+      max-width: 100%;
+      transition: width 0.25s ease;
+    }
+
+    .grid-lower {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 16px;
+    }
+
+    @media (max-width: 860px) {
+      .grid-lower {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .box {
+      padding: 14px;
+      border-radius: 12px;
+      background: var(--panel-bg);
+      border: 1px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .box h2 {
+      margin: 0;
+      font-size: 0.88rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .preset-group-title {
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .preset-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .preset-btn {
+      appearance: none;
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-main);
+      padding: 6px 10px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .preset-btn:hover {
+      border-color: var(--primary-color);
+    }
+
+    .preset-btn.active {
+      background: var(--primary-color);
+      border-color: var(--primary-color);
+      color: #ffffff;
+    }
+
+    .log-list {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.74rem;
+      line-height: 1.45;
+      background: rgba(127, 138, 150, 0.08);
+      border-radius: 8px;
+      padding: 10px;
+      min-height: 220px;
+      max-height: 360px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
+    .log-entry {
+      padding: 2px 0;
+      border-bottom: 1px solid rgba(127, 138, 150, 0.12);
+    }
+
+    .log-ts { color: var(--text-muted); }
+    .log-svc { color: var(--primary-color); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="studio">
+    <div id="file-warning" class="file-warning">
+      <strong>Local HTTP server required for ES modules:</strong>
+      Browsers block <code>&lt;script type="module"&gt;</code> over <code>file://</code>.
+      Run <code>python -m http.server 8123</code> inside <code>homeassistant/</code> and open
+      <code>http://localhost:8123/preview.html</code>.
+    </div>
+
+    <div class="header-bar">
+      <div>
+        <h1>Whirlpool FFB 8248 BV IL — Lovelace Panel Preview &amp; Simulator</h1>
+        <p>Zero-dependency Home Assistant custom card with interactive mock <code>hass.callService</code> simulation.</p>
+      </div>
+      <div class="controls-row">
+        <div class="seg-group" id="theme-toggle" aria-label="Theme">
+          <button type="button" data-theme="light" class="active">HA Light</button>
+          <button type="button" data-theme="dark">HA Dark</button>
+        </div>
+
+        <div class="seg-group" id="width-toggle" aria-label="Viewport Width">
+          <button type="button" data-width="820" class="active">Wide 820px</button>
+          <button type="button" data-width="660">Tablet 660px</button>
+          <button type="button" data-width="480">Column 480px</button>
+          <button type="button" data-width="375">Mobile 375px</button>
+        </div>
+
+        <select id="dial-mode" class="ctrl-select" title="show_dial config">
+          <option value="auto" selected>show_dial: auto</option>
+          <option value="always">show_dial: always</option>
+          <option value="never">show_dial: never</option>
+        </select>
+
+        <label class="chk-lbl"><input type="checkbox" id="chk-telemetry" checked /> Telemetry</label>
+        <label class="chk-lbl"><input type="checkbox" id="chk-diag" checked /> Diagnostics</label>
+        <label class="chk-lbl"><input type="checkbox" id="chk-title" /> Title</label>
+      </div>
+    </div>
+
+    <div class="stage-wrap">
+      <div id="viewport">
+        <whirlpool-washer-panel-card id="washer-card"></whirlpool-washer-panel-card>
+      </div>
+    </div>
+
+    <div class="grid-lower">
+      <div class="box">
+        <h2>
+          <span>Verified Firmware State Presets</span>
+          <select id="dial-prog-jump" class="ctrl-select" title="Simulate turning the physical rotary knob">
+            <option value="">Turn Physical Dial...</option>
+            <option>Mixed</option>
+            <option>White</option>
+            <option>Cotton</option>
+            <option>ECO 40-60</option>
+            <option>Sport</option>
+            <option>Duvet</option>
+            <option>Steam Refresh</option>
+            <option>Spin &amp; Drain</option>
+            <option>Rinse &amp; Spin</option>
+            <option>Rapid 30'</option>
+            <option>20°C</option>
+            <option>Wool</option>
+            <option>Delicates</option>
+            <option>Synthetics</option>
+          </select>
+        </h2>
+
+        <div class="preset-group-title">Power &amp; Idle States</div>
+        <div class="preset-grid" id="presets-idle"></div>
+
+        <div class="preset-group-title">Active Wash &amp; Post-Wash States</div>
+        <div class="preset-grid" id="presets-run"></div>
+
+        <div class="preset-group-title">Delay, Pause, Demo &amp; Alert States</div>
+        <div class="preset-grid" id="presets-special"></div>
+      </div>
+
+      <div class="box">
+        <h2>
+          <span>Mock hass.callService Console</span>
+          <button type="button" class="preset-btn" id="btn-clear-log">Clear</button>
+        </h2>
+        <div class="log-list" id="service-log"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    if (location.protocol === "file:") {
+      document.getElementById("file-warning").style.display = "block";
+    }
+  </script>
+
+  <script type="module">
+    import { ENTITY_DEFINITIONS } from "./whirlpool-washer-panel-card.js";
+
+    const PREFIX = "washing_machine_";
+
+    function baseStates(overrides = {}) {
+      const defaults = {
+        sensor_cycle_state: "Idle / Menu",
+        sensor_program: "Mixed",
+        sensor_washing_phase: "Menu / Ready",
+        sensor_remaining_time_formatted: "1:00",
+        sensor_remaining_time: "60",
+        sensor_program_runtime: "00:00:00",
+        sensor_cycle_progress: "0",
+        sensor_start_delay_remaining_formatted: "0:00",
+        sensor_start_delay_remaining: "0",
+        sensor_start_delay: "0.0",
+        sensor_temperature: "40°C",
+        sensor_spin_speed: "1000 RPM",
+        sensor_intensive_rinse: "Off",
+        sensor_clean_soil_level: "Off",
+        sensor_water_temperature: "23",
+        sensor_fault_code: "None",
+
+        binary_door_closed: "on",
+        binary_door_locked: "off",
+        binary_freshcare: "off",
+        binary_freshcare_running: "off",
+        binary_start_delay_active: "off",
+        binary_key_lock: "off",
+        binary_fault_active: "off",
+        binary_no_water: "off",
+        binary_water_filter_clogged: "off",
+        binary_unverified_alert_flag: "off",
+        binary_piezo_buzzer_active: "off",
+        binary_timer_hold_or_rebalancing: "off",
+        binary_controller_online: "on",
+        binary_i2c_bus_active: "on",
+
+        sensor_acu_firmware_version: "35.01.10",
+        sensor_last_stored_fault: "Unavailable",
+        sensor_remaining_time_source: "Nominal program preview",
+        sensor_acu_elapsed_time_cmd_0x20: "unknown",
+        sensor_acu_step_bitmask_cmd_0x3f: "Unavailable",
+        sensor_i2c_sniffer_diagnostics:
+          "ok=4821 bad=0 ovf=0 maxq=34 rej_sr=0 rej_p=0 glitch=2 scl_low=14 resync=0 scl_min=10.4us err=ok",
+        sensor_wi_fi_signal: "-54",
+        sensor_uptime: "14820",
+      };
+
+      const merged = { ...defaults, ...overrides };
+      const states = {};
+      for (const def of Object.values(ENTITY_DEFINITIONS)) {
+        if (def.domain === "button") {
+          states[`button.${PREFIX}${def.suffix}`] = { state: "unknown" };
+        }
+      }
+      for (const [k, val] of Object.entries(merged)) {
+        if (k.startsWith("sensor_")) {
+          states[`sensor.${PREFIX}${k.slice(7)}`] = { state: String(val) };
+        } else if (k.startsWith("binary_")) {
+          states[`binary_sensor.${PREFIX}${k.slice(7)}`] = { state: String(val) };
+        }
+      }
+      return states;
+    }
+
+    const PRESETS = [
+      // Idle & Power
+      {
+        group: "idle",
+        id: "off",
+        label: "Off / Standby",
+        overrides: {
+          sensor_cycle_state: "Off / Standby",
+          sensor_program: "None",
+          sensor_washing_phase: "Off",
+          sensor_remaining_time_formatted: "0:00",
+          sensor_water_temperature: "unknown",
+          sensor_remaining_time_source: "Unavailable",
+          binary_i2c_bus_active: "off",
+        },
+      },
+      {
+        group: "idle",
+        id: "off_locked",
+        label: "Off (Door Locked)",
+        overrides: {
+          sensor_cycle_state: "Off / Standby",
+          sensor_program: "None",
+          sensor_washing_phase: "Off",
+          sensor_remaining_time_formatted: "0:00",
+          sensor_water_temperature: "unknown",
+          binary_door_locked: "on",
+          binary_i2c_bus_active: "off",
+        },
+      },
+      {
+        group: "idle",
+        id: "idle_mixed",
+        label: "Idle — Mixed 1:00",
+        overrides: {},
+      },
+      {
+        group: "idle",
+        id: "idle_spin",
+        label: "Idle — Spin & Drain 0:10",
+        overrides: {
+          sensor_program: "Spin & Drain",
+          sensor_remaining_time_formatted: "0:10",
+          sensor_remaining_time: "10",
+          sensor_temperature: "Cold",
+          sensor_spin_speed: "1200 RPM",
+        },
+      },
+      {
+        group: "idle",
+        id: "idle_steam",
+        label: "Idle — Steam Refresh",
+        overrides: {
+          sensor_program: "Steam Refresh",
+          sensor_remaining_time_formatted: "0:20",
+          sensor_remaining_time: "20",
+          sensor_temperature: "Cold",
+          sensor_spin_speed: "0 RPM",
+        },
+      },
+      {
+        group: "idle",
+        id: "idle_keylock",
+        label: "Idle — Key Lock ON",
+        overrides: {
+          binary_key_lock: "on",
+        },
+      },
+      {
+        group: "idle",
+        id: "idle_door_open",
+        label: "Idle — Door Open",
+        overrides: {
+          binary_door_closed: "off",
+        },
+      },
+      {
+        group: "idle",
+        id: "idle_cooldown",
+        label: "Locked-Door Idle Cooldown",
+        overrides: {
+          sensor_cycle_state: "Idle / Menu",
+          sensor_washing_phase: "Menu / Ready",
+          binary_door_locked: "on",
+        },
+      },
+
+      // Active Wash & Post-Wash
+      {
+        group: "run",
+        id: "run_entrapment",
+        label: "Running — Entrapment",
+        overrides: {
+          sensor_cycle_state: "Running",
+          sensor_washing_phase: "Entrapment / Startup",
+          sensor_remaining_time_formatted: "1:00",
+          sensor_program_runtime: "00:00:42",
+          sensor_cycle_progress: "0",
+          binary_door_locked: "on",
+          binary_timer_hold_or_rebalancing: "on",
+          sensor_remaining_time_source: "Cycle-time estimate",
+        },
+      },
+      {
+        group: "run",
+        id: "run_main_wash",
+        label: "Running — Main Wash (38°C)",
+        overrides: {
+          sensor_cycle_state: "Running",
+          sensor_program: "Mixed",
+          sensor_washing_phase: "Washing / Main Wash",
+          sensor_remaining_time_formatted: "0:33",
+          sensor_remaining_time: "33",
+          sensor_program_runtime: "00:27:14",
+          sensor_cycle_progress: "45",
+          sensor_water_temperature: "38",
+          sensor_intensive_rinse: "Level 1",
+          sensor_clean_soil_level: "Medium",
+          binary_door_locked: "on",
+          binary_freshcare: "on",
+          sensor_remaining_time_source: "ACU elapsed sync (Cmd 0x20)",
+          sensor_acu_elapsed_time_cmd_0x20: "27",
+          sensor_acu_step_bitmask_cmd_0x3f: "0x000001FF (P01, E27)",
+        },
+      },
+      {
+        group: "run",
+        id: "run_rinse",
+        label: "Running — Rinsing",
+        overrides: {
+          sensor_cycle_state: "Running",
+          sensor_program: "Cotton",
+          sensor_washing_phase: "Rinsing",
+          sensor_remaining_time_formatted: "0:18",
+          sensor_remaining_time: "18",
+          sensor_program_runtime: "00:41:08",
+          sensor_cycle_progress: "68",
+          sensor_water_temperature: "26",
+          sensor_spin_speed: "1200 RPM",
+          binary_door_locked: "on",
+          binary_freshcare: "on",
+          sensor_remaining_time_source: "ACU elapsed sync (Cmd 0x20)",
+          sensor_acu_elapsed_time_cmd_0x20: "42",
+        },
+      },
+      {
+        group: "run",
+        id: "run_spin",
+        label: "Running — Final Spin (Rebalance)",
+        overrides: {
+          sensor_cycle_state: "Running",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Final Spin / Drain",
+          sensor_remaining_time_formatted: "0:02",
+          sensor_remaining_time: "2",
+          sensor_program_runtime: "00:08:15",
+          sensor_cycle_progress: "88",
+          sensor_temperature: "Cold",
+          sensor_spin_speed: "1200 RPM",
+          binary_door_locked: "on",
+          binary_timer_hold_or_rebalancing: "on",
+          sensor_remaining_time_source: "ACU elapsed sync (Cmd 0x20)",
+          sensor_acu_step_bitmask_cmd_0x3f: "0x000F (P09, E08)",
+        },
+      },
+      {
+        group: "run",
+        id: "freshcare",
+        label: "FreshCare+ Tumbling",
+        overrides: {
+          sensor_cycle_state: "FreshCare+",
+          sensor_washing_phase: "FreshCare+ Tumbling",
+          sensor_remaining_time_formatted: "0:01",
+          sensor_remaining_time: "1",
+          sensor_program_runtime: "00:59:42",
+          sensor_cycle_progress: "100",
+          sensor_water_temperature: "31",
+          binary_door_locked: "on",
+          binary_freshcare: "on",
+          binary_freshcare_running: "on",
+        },
+      },
+      {
+        group: "run",
+        id: "complete",
+        label: "Complete (End)",
+        overrides: {
+          sensor_cycle_state: "Complete",
+          sensor_washing_phase: "Complete / End",
+          sensor_remaining_time_formatted: "0:00",
+          sensor_remaining_time: "0",
+          sensor_program_runtime: "00:59:42",
+          sensor_cycle_progress: "100",
+          binary_door_locked: "off",
+        },
+      },
+
+      // Delay, Pause, Demo & Alerts
+      {
+        group: "special",
+        id: "delay_active",
+        label: "Start Delay (0:29)",
+        overrides: {
+          sensor_cycle_state: "Start Delay",
+          sensor_washing_phase: "Waiting (Start Delay)",
+          sensor_start_delay: "0.5",
+          sensor_start_delay_remaining: "29",
+          sensor_start_delay_remaining_formatted: "0:29",
+          binary_start_delay_active: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "delay_paused",
+        label: "Paused (Start Delay)",
+        overrides: {
+          sensor_cycle_state: "Paused",
+          sensor_washing_phase: "Paused (Start Delay)",
+          sensor_start_delay: "0.5",
+          sensor_start_delay_remaining: "29",
+          sensor_start_delay_remaining_formatted: "0:29",
+          binary_start_delay_active: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "paused_wash",
+        label: "Paused (Mid-Wash)",
+        overrides: {
+          sensor_cycle_state: "Paused",
+          sensor_washing_phase: "Paused",
+          sensor_remaining_time_formatted: "0:33",
+          sensor_program_runtime: "00:27:14",
+          sensor_cycle_progress: "45",
+          sensor_water_temperature: "37",
+          binary_door_locked: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "no_water",
+        label: "Paused (No Water - h2o)",
+        overrides: {
+          sensor_cycle_state: "Paused",
+          sensor_washing_phase: "Paused (No Water - h2o)",
+          sensor_remaining_time_formatted: "0:58",
+          sensor_program_runtime: "00:04:12",
+          sensor_cycle_progress: "3",
+          sensor_fault_code: "h2o (No Water)",
+          binary_door_locked: "on",
+          binary_fault_active: "on",
+          binary_no_water: "on",
+          binary_piezo_buzzer_active: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "demo_wash",
+        label: "Demo Mode (Wash)",
+        overrides: {
+          sensor_cycle_state: "Demo Mode",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Demo Mode (Wash)",
+          sensor_remaining_time_formatted: "0:10",
+        },
+      },
+      {
+        group: "special",
+        id: "demo_rinse",
+        label: "Demo Mode (Rinse)",
+        overrides: {
+          sensor_cycle_state: "Demo Mode",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Demo Mode (Rinse)",
+          sensor_remaining_time_formatted: "0:10",
+        },
+      },
+      {
+        group: "special",
+        id: "demo_paused",
+        label: "Paused (Demo Mode)",
+        overrides: {
+          sensor_cycle_state: "Paused",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Paused (Demo Mode)",
+          sensor_remaining_time_formatted: "0:10",
+        },
+      },
+      {
+        group: "special",
+        id: "autotest_lamp",
+        label: "Autotest (Lamp Test 18:88)",
+        overrides: {
+          sensor_cycle_state: "Autotest / Service",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Autotest (Lamp Test)",
+          sensor_remaining_time_formatted: "0:00",
+          binary_door_locked: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "autotest_f20",
+        label: "Autotest (Last Fault F20)",
+        overrides: {
+          sensor_cycle_state: "Autotest / Service",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Autotest (Last Fault)",
+          sensor_remaining_time_formatted: "0:00",
+          sensor_last_stored_fault: "F20 (0x14, aux 0x00)",
+          binary_door_locked: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "autotest_actuators",
+        label: "Autotest (Actuators At)",
+        overrides: {
+          sensor_cycle_state: "Autotest / Service",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Autotest (Actuators)",
+          sensor_remaining_time_formatted: "0:00",
+          sensor_last_stored_fault: "F20 (0x14, aux 0x00)",
+          binary_door_locked: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "autotest_paused",
+        label: "Paused (Autotest)",
+        overrides: {
+          sensor_cycle_state: "Paused",
+          sensor_program: "Spin & Drain",
+          sensor_washing_phase: "Paused (Autotest)",
+          sensor_remaining_time_formatted: "0:00",
+          sensor_last_stored_fault: "F20 (0x14, aux 0x00)",
+          binary_door_locked: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "unverified_alert",
+        label: "Unverified Bus Alert",
+        overrides: {
+          sensor_cycle_state: "Running",
+          sensor_program: "Mixed",
+          sensor_washing_phase: "Washing / Main Wash",
+          sensor_remaining_time_formatted: "0:41",
+          sensor_program_runtime: "00:19:05",
+          sensor_cycle_progress: "32",
+          sensor_water_temperature: "34",
+          binary_door_locked: "on",
+          binary_unverified_alert_flag: "on",
+        },
+      },
+      {
+        group: "special",
+        id: "offline",
+        label: "Controller Offline",
+        overrides: {
+          binary_controller_online: "off",
+          binary_i2c_bus_active: "off",
+        },
+      },
+    ];
+
+    const TEMPS = ["Cold", "20°C", "30°C", "40°C", "60°C", "90°C"];
+    const SPINS = ["0 RPM", "400 RPM", "600 RPM", "800 RPM", "1000 RPM", "1200 RPM"];
+    const RINSES = ["Off", "Level 1", "Level 2", "Level 3"];
+    const CLEANS = ["Off", "Light", "Medium", "Intensive"];
+    const DELAYS = [0, 0.5, 1.0, 2.0, 4.0, 8.0];
+
+    const card = document.getElementById("washer-card");
+    const logEl = document.getElementById("service-log");
+    let currentStates = baseStates();
+    let activePresetId = "run_main_wash";
+
+    function logService(text, isInfo = false) {
+      const ts = new Date().toLocaleTimeString([], { hour12: false });
+      const row = document.createElement("div");
+      row.className = "log-entry";
+      row.innerHTML = `<span class="log-ts">[${ts}]</span> <span class="${isInfo ? "" : "log-svc"}">${text}</span>`;
+      logEl.prepend(row);
+    }
+
+    function pushHass() {
+      card.hass = {
+        states: currentStates,
+        callService(domain, service, data) {
+          const eid = data?.entity_id || "";
+          logService(`${domain}.${service} → ${eid}`);
+          simulatePress(eid);
+        },
+      };
+    }
+
+    function setEntity(id, val) {
+      currentStates[id] = { state: String(val) };
+    }
+
+    function getEntity(id) {
+      return currentStates[id]?.state ?? "";
+    }
+
+    function cycleList(entityId, list) {
+      const idx = list.indexOf(getEntity(entityId));
+      setEntity(entityId, list[(idx + 1) % list.length]);
+    }
+
+    function simulatePress(entityId) {
+      const st = getEntity(`sensor.${PREFIX}cycle_state`);
+      const locked = getEntity(`binary_sensor.${PREFIX}key_lock`) === "on";
+
+      if (entityId === `button.${PREFIX}power_toggle`) {
+        if (st === "Off / Standby") {
+          currentStates = baseStates();
+        } else {
+          currentStates = baseStates({
+            sensor_cycle_state: "Off / Standby",
+            sensor_program: "None",
+            sensor_washing_phase: "Off",
+            sensor_remaining_time_formatted: "0:00",
+            sensor_water_temperature: "unknown",
+            binary_i2c_bus_active: "off",
+          });
+        }
+        pushHass();
+        return;
+      }
+
+      if (entityId === `button.${PREFIX}cancel_cycle_3s_power_hold`) {
+        setTimeout(() => {
+          currentStates = baseStates({
+            sensor_cycle_state: "Idle / Menu",
+            sensor_washing_phase: "Menu / Ready",
+            binary_door_locked: "on",
+          });
+          logService("Mock ACU: Cycle aborted → Idle / Menu (Door Lock Cooldown)", true);
+          pushHass();
+        }, 3200);
+        return;
+      }
+
+      if (entityId === `button.${PREFIX}child_lock_toggle_3s_hold`) {
+        setTimeout(() => {
+          const next = locked ? "off" : "on";
+          setEntity(`binary_sensor.${PREFIX}key_lock`, next);
+          logService(`Mock UI: Key Lock → ${next.toUpperCase()}`, true);
+          pushHass();
+        }, 3200);
+        return;
+      }
+
+      if (entityId === `button.${PREFIX}reset_i2c_diagnostics`) {
+        setEntity(
+          `sensor.${PREFIX}i2c_sniffer_diagnostics`,
+          "ok=0 bad=0 ovf=0 maxq=0 rej_sr=0 rej_p=0 glitch=0 scl_low=0 resync=0 scl_min=0.0us err=ok"
+        );
+        pushHass();
+        return;
+      }
+
+      if (st === "Off / Standby") return;
+
+      if (locked) {
+        logService("Mock UI: Button ignored (Key Lock active — 3 beeps)", true);
+        return;
+      }
+
+      if (entityId === `button.${PREFIX}temperature`) {
+        cycleList(`sensor.${PREFIX}temperature`, TEMPS);
+      } else if (entityId === `button.${PREFIX}spin_speed`) {
+        cycleList(`sensor.${PREFIX}spin_speed`, SPINS);
+      } else if (entityId === `button.${PREFIX}intensive_rinse`) {
+        cycleList(`sensor.${PREFIX}intensive_rinse`, RINSES);
+      } else if (entityId === `button.${PREFIX}clean_soil_level`) {
+        cycleList(`sensor.${PREFIX}clean_soil_level`, CLEANS);
+      } else if (entityId === `button.${PREFIX}freshcare`) {
+        if (st === "FreshCare+") {
+          setEntity(`sensor.${PREFIX}cycle_state`, "Complete");
+          setEntity(`sensor.${PREFIX}washing_phase`, "Complete / End");
+          setEntity(`binary_sensor.${PREFIX}freshcare_running`, "off");
+          setEntity(`binary_sensor.${PREFIX}door_locked`, "off");
+        } else {
+          const next = getEntity(`binary_sensor.${PREFIX}freshcare`) === "on" ? "off" : "on";
+          setEntity(`binary_sensor.${PREFIX}freshcare`, next);
+        }
+      } else if (entityId === `button.${PREFIX}start_delay`) {
+        const cur = parseFloat(getEntity(`sensor.${PREFIX}start_delay`)) || 0;
+        const idx = DELAYS.indexOf(cur);
+        const next = DELAYS[(idx + 1) % DELAYS.length];
+        setEntity(`sensor.${PREFIX}start_delay`, next.toFixed(1));
+        setEntity(`binary_sensor.${PREFIX}start_delay_active`, next > 0 ? "on" : "off");
+        const mins = Math.round(next * 60);
+        setEntity(`sensor.${PREFIX}start_delay_remaining`, mins);
+        setEntity(
+          `sensor.${PREFIX}start_delay_remaining_formatted`,
+          `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`
+        );
+      } else if (entityId === `button.${PREFIX}start_pause`) {
+        if (st === "Idle / Menu") {
+          const hasDelay = getEntity(`binary_sensor.${PREFIX}start_delay_active`) === "on";
+          if (hasDelay) {
+            setEntity(`sensor.${PREFIX}cycle_state`, "Start Delay");
+            setEntity(`sensor.${PREFIX}washing_phase`, "Waiting (Start Delay)");
+          } else {
+            setEntity(`sensor.${PREFIX}cycle_state`, "Running");
+            setEntity(`sensor.${PREFIX}washing_phase`, "Washing / Main Wash");
+            setEntity(`binary_sensor.${PREFIX}door_locked`, "on");
+          }
+        } else if (st === "Running") {
+          setEntity(`sensor.${PREFIX}cycle_state`, "Paused");
+          setEntity(`sensor.${PREFIX}washing_phase`, "Paused");
+        } else if (st === "Paused") {
+          setEntity(`sensor.${PREFIX}cycle_state`, "Running");
+          setEntity(`sensor.${PREFIX}washing_phase`, "Washing / Main Wash");
+          setEntity(`binary_sensor.${PREFIX}no_water`, "off");
+          setEntity(`binary_sensor.${PREFIX}fault_active`, "off");
+          setEntity(`binary_sensor.${PREFIX}piezo_buzzer_active`, "off");
+          setEntity(`sensor.${PREFIX}fault_code`, "None");
+        }
+      }
+      pushHass();
+    }
+
+    function applyConfig() {
+      card.setConfig({
+        entity_prefix: PREFIX,
+        show_dial: document.getElementById("dial-mode").value,
+        show_telemetry_bar: document.getElementById("chk-telemetry").checked,
+        show_diagnostics: document.getElementById("chk-diag").checked,
+        title: document.getElementById("chk-title").checked ? "Laundry Room Washer" : "",
+      });
+      pushHass();
+    }
+
+    function selectPreset(preset) {
+      activePresetId = preset.id;
+      currentStates = baseStates(preset.overrides);
+      document.querySelectorAll(".preset-btn[data-preset]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.preset === preset.id);
+      });
+      logService(`Loaded preset: ${preset.label}`, true);
+      pushHass();
+    }
+
+    // Populate presets
+    const containers = {
+      idle: document.getElementById("presets-idle"),
+      run: document.getElementById("presets-run"),
+      special: document.getElementById("presets-special"),
+    };
+    for (const p of PRESETS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "preset-btn";
+      btn.dataset.preset = p.id;
+      btn.textContent = p.label;
+      btn.addEventListener("click", () => selectPreset(p));
+      containers[p.group].appendChild(btn);
+    }
+
+    // Toolbar listeners
+    document.getElementById("theme-toggle").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-theme]");
+      if (!btn) return;
+      document.body.classList.toggle("ha-dark", btn.dataset.theme === "dark");
+      document.querySelectorAll("#theme-toggle button").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+    });
+
+    document.getElementById("width-toggle").addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-width]");
+      if (!btn) return;
+      document.getElementById("viewport").style.width = `${btn.dataset.width}px`;
+      document.querySelectorAll("#width-toggle button").forEach((b) =>
+        b.classList.toggle("active", b === btn)
+      );
+    });
+
+    document.getElementById("dial-mode").addEventListener("change", applyConfig);
+    document.getElementById("chk-telemetry").addEventListener("change", applyConfig);
+    document.getElementById("chk-diag").addEventListener("change", applyConfig);
+    document.getElementById("chk-title").addEventListener("change", applyConfig);
+
+    document.getElementById("dial-prog-jump").addEventListener("change", (ev) => {
+      const prog = ev.target.value;
+      if (!prog) return;
+      if (getEntity(`sensor.${PREFIX}cycle_state`) === "Off / Standby") {
+        currentStates = baseStates({ sensor_program: prog });
+      } else {
+        setEntity(`sensor.${PREFIX}program`, prog);
+      }
+      logService(`Physical dial turned → ${prog}`, true);
+      pushHass();
+      ev.target.value = "";
+    });
+
+    document.getElementById("btn-clear-log").addEventListener("click", () => {
+      logEl.innerHTML = "";
+    });
+
+    // Boot
+    applyConfig();
+    selectPreset(PRESETS.find((p) => p.id === activePresetId));
+  </script>
+</body>
+</html>

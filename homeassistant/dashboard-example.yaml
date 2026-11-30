@@ -1,0 +1,42 @@
+# Drop-in Home Assistant Lovelace Dashboard Examples
+# Resource registration (Settings -> Dashboards -> Resources):
+#   URL: /local/whirlpool-washer-panel-card.js
+#   Type: JavaScript Module
+
+views:
+  - title: Laundry
+    path: laundry
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          # 1. Recommended Hybrid Smart Fascia (auto-switches between full brushed-silver
+          #    dial >= 640px and compact mobile Program Pill < 640px)
+          - type: custom:whirlpool-washer-panel-card
+            title: Washing Machine
+            entity_prefix: washing_machine_
+            show_dial: auto
+            show_telemetry_bar: true
+            show_diagnostics: false
+            grid_options:
+              columns: 12
+              rows: auto
+
+      - type: grid
+        cards:
+          # 2. Compact Bezel-Only Variant (always hides the large read-only dial;
+          #    ideal for narrow mobile dashboards or sidebar columns)
+          - type: custom:whirlpool-washer-panel-card
+            title: Washer (Compact + Diagnostics)
+            entity_prefix: washing_machine_
+            show_dial: never
+            show_telemetry_bar: true
+            show_diagnostics: true
+            # Optional per-entity overrides if you renamed any ESPHome entity:
+            # entities:
+            #   cycle_state: sensor.my_washer_cycle_state
+            #   water_temperature: sensor.my_washer_water_temperature
+            grid_options:
+              columns: 12
+              rows: auto
