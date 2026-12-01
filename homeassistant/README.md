@@ -17,10 +17,10 @@ Zero-dependency Home Assistant Lovelace custom card (`whirlpool-washer-panel-car
 - **HA Theme-Adaptive Outer Card:** Inherits Home Assistant Light and Dark Mode CSS variables (`--ha-card-background`, `--primary-text-color`, `--divider-color`, etc.) while keeping the authentic glossy black display glass.
 - **Hardware-Safe Interlocks:**
   - Inline 2-step confirmation (4 s auto-expire) + visual ESP32 GPIO hold progress bar before triggering `Cancel Cycle (3s Power Hold)`, `Child Lock Toggle (3s Hold)`, `Demo Mode` holds, or `Restart Controller`.
-  - Brief client-side cooldown (`400 ms` on taps, `3.5 s` on 3 s holds) mirroring the firmware's `button_busy` interlock.
+  - Silent client-side overlap guard (`300 ms` on option/Start-Pause taps, `350 ms` on Power tap) mirroring the firmware's `button_busy` interlock without dimming or disabling sibling buttons; multi-second GPIO holds (`3.5 s` / `10.8 s`) show an explicit hold progress bar and interlock controls for the duration of the hold.
 - **Smart Telemetry Bar & Collapsible Diagnostics Drawer:**
-  - Progress bar (`0–100%`), `Program Runtime`, live sump `Water Temperature`, `Timer Hold / Rebalancing`, `Door Open`, `Door Lock Cooldown`, `Piezo Buzzer`, and `Unverified Bus Alert` chips.
-  - Optional collapsible Diagnostics drawer (`ACU FW`, `I2C Bus Active`, `Last Stored Fault`, `Unverified Alert Flag`, `I2C Sniffer Diagnostics`, `ACU Step Bitmask`, `Remaining Time Source`, Wi-Fi/Uptime, and diagnostic actions).
+  - Progress bar (`0–100%`), `Program Runtime`, live sump `Water Temperature`, `Timer Hold / Rebalancing`, `Door Open`, `Door Lock Cooldown`, `Piezo Buzzer`, `Unverified Bus Alert`, and a read-only amber `Protocol Anomaly` chip (shown only when `sensor.<prefix>protocol_anomaly_latch` is latched — visible even when `show_diagnostics: false`, with no inline clear button).
+  - Optional collapsible Diagnostics drawer (`Card Version`, `ACU FW`, `I2C Bus Active`, `Last Stored Fault`, `Unverified Alert Flag`, full selectable `Protocol Anomaly Latch` readout + collapsed `Anomaly` badge when latched, `I2C Sniffer Diagnostics`, `ACU Step Bitmask`, `Remaining Time Source`, Wi-Fi/Uptime, and `Reset I2C Diagnostics` / Demo Mode / Restart actions).
 
 ---
 
@@ -32,9 +32,9 @@ Zero-dependency Home Assistant Lovelace custom card (`whirlpool-washer-panel-car
    ```
 2. Register the Lovelace resource in Home Assistant:
    - Go to **Settings → Dashboards → (⋮ menu) → Resources → Add Resource**
-   - **URL:** `/local/whirlpool-washer-panel-card.js`
+   - **URL:** `/local/whirlpool-washer-panel-card.js?v=1.1.3` *(when upgrading, **edit** the existing resource URL and bump `?v=` — do **not** add a second duplicate resource, because an older duplicate entry will register `customElements.define` first and win!)*
    - **Resource type:** `JavaScript Module`
-3. Reload the browser cache (`Ctrl+Shift+R`) and add the card via YAML or the card picker (`Whirlpool Washer Panel (FFB 8248 BV IL)`). See [`dashboard-example.yaml`](./dashboard-example.yaml) for ready-to-paste examples.
+3. Reload the browser cache (`Ctrl+Shift+R`, or clear cache / restart the HA Companion App) and verify `Whirlpool Washer Panel Card v1.1.3` in DevTools Console (or `Card Version: v1.1.3` inside the Diagnostics drawer). See [`dashboard-example.yaml`](./dashboard-example.yaml) for ready-to-paste examples.
 
 ---
 
@@ -58,6 +58,14 @@ show_dial: auto
 show_telemetry_bar: true
 show_diagnostics: false
 ```
+
+---
+
+## Passive Protocol Anomaly Capture Automation
+
+The ESPHome firmware includes a zero-spam diagnostic sensor **`Protocol Anomaly Latch`** (`sensor.<prefix>protocol_anomaly_latch`) that stays `"None"` during all normal washes and latches the first never-before-seen WINDY bit, byte, RAM range, or command opcode (until cleared with the `Reset I2C Diagnostics` button).
+
+See [`anomaly-automation-example.yaml`](./anomaly-automation-example.yaml) for a drop-in Home Assistant automation that pins a persistent notification with the latched frame plus a full machine-state snapshot (and optional mobile push + 2-shot `camera.snapshot` hooks) whenever an unseen frame appears in real operation.
 
 ---
 

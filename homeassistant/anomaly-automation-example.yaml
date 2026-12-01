@@ -1,0 +1,90 @@
+# Home Assistant Automation — Passive WINDY Protocol Anomaly Capture
+#
+# Paste into:
+#   Settings -> Automations & Scenes -> Automations tab (NOT Scripts)
+#   -> + Create automation -> Create new automation
+#   -> top-right page (⋮) menu -> Edit in YAML
+#   -> Select All (Ctrl+A), Delete, then Paste and Save.
+#
+# Only ONE line needs editing if your HA device uses a custom entity prefix:
+#   Change `sensor.washing_machine_protocol_anomaly_latch` below to match your
+#   device (for example, `sensor.main_bathroom_washing_machine_protocol_anomaly_latch`).
+#   All context sensors in the notification derive their prefix automatically.
+#
+# After capturing and saving an anomaly report, press the ESPHome
+# `Reset I2C Diagnostics` button to clear the latch back to `None`.
+
+alias: "Washer: Capture Unseen WINDY Protocol Anomaly"
+description: >-
+  Fires once when the ESPHome Protocol Anomaly Latch captures a never-before-seen
+  WINDY bit, byte, RAM read, or command opcode, and snapshots full machine state
+  (plus optional 2-shot panel camera photos) for protocol decoding.
+triggers:
+  - trigger: state
+    entity_id:
+      - sensor.washing_machine_protocol_anomaly_latch
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.from_state.state not in ['unknown', 'unavailable']
+         and trigger.to_state is not none
+         and trigger.to_state.state not in ['None', 'unknown', 'unavailable'] }}
+actions:
+  - variables:
+      prefix: >-
+        {{ trigger.entity_id
+           | replace('sensor.', '')
+           | replace('protocol_anomaly_latch', '') }}
+      ts: "{{ now().strftime('%Y%m%d_%H%M%S') }}"
+      report: |-
+        Timestamp: {{ now().isoformat(timespec='seconds') }}
+        Latched Anomaly: {{ trigger.to_state.state }}
+        Previous Latch: {{ trigger.from_state.state }}
+
+        -- Machine Context --
+        Program: {{ states('sensor.' ~ prefix ~ 'program') }}
+        Cycle State: {{ states('sensor.' ~ prefix ~ 'cycle_state') }}
+        Washing Phase: {{ states('sensor.' ~ prefix ~ 'washing_phase') }}
+        Remaining: {{ states('sensor.' ~ prefix ~ 'remaining_time_formatted') }} (Runtime: {{ states('sensor.' ~ prefix ~ 'program_runtime') }})
+        Water Temp: {{ states('sensor.' ~ prefix ~ 'water_temperature') }} °C
+        Door Locked: {{ states('binary_sensor.' ~ prefix ~ 'door_locked') }} | Door Closed: {{ states('binary_sensor.' ~ prefix ~ 'door_closed') }}
+        Buzzer Active: {{ states('binary_sensor.' ~ prefix ~ 'piezo_buzzer_active') }}
+        Fault Code: {{ states('sensor.' ~ prefix ~ 'fault_code') }} | Last Stored Fault: {{ states('sensor.' ~ prefix ~ 'last_stored_fault') }}
+        Unverified Alert Flag: {{ states('binary_sensor.' ~ prefix ~ 'unverified_alert_flag') }}
+
+        -- Raw Decoded Registers --
+        Cmd 0x60: {{ states('sensor.' ~ prefix ~ 'decoded_cmd_0x60_state') }}
+        Cmd 0x62: {{ states('sensor.' ~ prefix ~ 'decoded_cmd_0x62_config') }}
+        Aux Cmds: {{ states('sensor.' ~ prefix ~ 'decoded_aux_cmds_0x20_6th_sense') }}
+        Step Mask: {{ states('sensor.' ~ prefix ~ 'acu_step_bitmask_cmd_0x3f') }}
+
+        Clear latch after reviewing by pressing button.{{ prefix }}reset_i2c_diagnostics.
+
+  - action: persistent_notification.create
+    data:
+      notification_id: "washer_protocol_anomaly_{{ ts }}"
+      title: "Washer Protocol Anomaly: {{ trigger.to_state.state }}"
+      message: "{{ report }}"
+
+  # Optional: also send a push notification to your phone (uncomment and set your notify service).
+  # - action: notify.mobile_app_your_phone
+  #   data:
+  #     title: "Washer Protocol Anomaly"
+  #     message: "{{ trigger.to_state.state }} ({{ states('sensor.' ~ prefix ~ 'cycle_state') }} / {{ states('sensor.' ~ prefix ~ 'washing_phase') }})"
+
+  # Optional: capture 2 panel snapshots (+0 s and +2 s) to catch flashing codes like Fxx / h2o.
+  # Requires a camera entity pointed at the front panel and `/config/www/washer_anomalies` directory.
+  # - action: camera.snapshot
+  #   target:
+  #     entity_id: camera.washer_panel
+  #   data:
+  #     filename: "/config/www/washer_anomalies/anomaly_{{ ts }}_0s.jpg"
+  # - delay:
+  #     seconds: 2
+  # - action: camera.snapshot
+  #   target:
+  #     entity_id: camera.washer_panel
+  #   data:
+  #     filename: "/config/www/washer_anomalies/anomaly_{{ ts }}_2s.jpg"
+mode: single

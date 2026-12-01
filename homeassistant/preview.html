@@ -393,6 +393,7 @@
 
         sensor_acu_firmware_version: "35.01.10",
         sensor_last_stored_fault: "Unavailable",
+        sensor_protocol_anomaly_latch: "None",
         sensor_remaining_time_source: "Nominal program preview",
         sensor_acu_elapsed_time_cmd_0x20: "unknown",
         sensor_acu_step_bitmask_cmd_0x3f: "Unavailable",
@@ -776,6 +777,22 @@
       },
       {
         group: "special",
+        id: "protocol_anomaly",
+        label: "Protocol Anomaly Latched",
+        overrides: {
+          sensor_cycle_state: "Running",
+          sensor_program: "Mixed",
+          sensor_washing_phase: "Washing / Main Wash",
+          sensor_remaining_time_formatted: "0:39",
+          sensor_program_runtime: "00:21:10",
+          sensor_cycle_progress: "35",
+          sensor_water_temperature: "36",
+          binary_door_locked: "on",
+          sensor_protocol_anomaly_latch: "S1:18->58 S=[85 58 01 04 00 00 1A]",
+        },
+      },
+      {
+        group: "special",
         id: "offline",
         label: "Controller Offline",
         overrides: {
@@ -877,6 +894,8 @@
           `sensor.${PREFIX}i2c_sniffer_diagnostics`,
           "ok=0 bad=0 ovf=0 maxq=0 rej_sr=0 rej_p=0 glitch=0 scl_low=0 resync=0 scl_min=0.0us err=ok"
         );
+        setEntity(`sensor.${PREFIX}protocol_anomaly_latch`, "None");
+        logService("Mock ESP32: Cleared I2C counters and Protocol Anomaly Latch", true);
         pushHass();
         return;
       }
