@@ -653,6 +653,10 @@ globals:
     type: bool
     restore_value: no
     initial_value: 'false'
+  - id: reg60_s0
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
   - id: reg60_s1
     type: uint8_t
     restore_value: no
@@ -727,13 +731,13 @@ globals:
     type: uint16_t
     restore_value: no
     initial_value: '0'
-  # Decoded Command 0x3F 12-Byte ACU Progress Block (0x2F94..0x2F9F)
+  # Decoded Command 0x3F 12-Byte ACU Progress Block (LookupTable[40], default 0x2F94..0x2F9F)
   - id: reg3f_valid
     type: bool
     restore_value: no
     initial_value: 'false'
   - id: reg3f_step_mask
-    type: uint32_t
+    type: uint64_t
     restore_value: no
     initial_value: '0'
   - id: reg3f_prog_id
@@ -744,7 +748,24 @@ globals:
     type: uint16_t
     restore_value: no
     initial_value: '0'
-  # Cmd 0x49-advertised ACU Last Fault RAM pointers & Cmd 0x3F 1-byte fault reads (session 279da929)
+  # Dynamic Cmd 0x49-advertised ACU pointers (initialized to verified FFB 8248 BV IL 35.01.10 defaults)
+  - id: acu_setting_base
+    type: uint16_t
+    restore_value: no
+    initial_value: '0x6000'
+  - id: acu_sf_crc_addr
+    type: uint16_t
+    restore_value: no
+    initial_value: '0x93D0'
+  - id: acu_lookup_table_addr
+    type: uint16_t
+    restore_value: no
+    initial_value: '0x2ECA'
+  - id: acu_progress_ptr
+    type: uint16_t
+    restore_value: no
+    initial_value: '0x2F94'
+  # Cmd 0x49 +26..+27 (Last Stored Fault FIFO head) & +28..+29 (Current Active Displayed Fault)
   - id: acu_last_fault_addr
     type: uint16_t
     restore_value: no
@@ -778,6 +799,10 @@ globals:
     restore_value: no
     initial_value: 'false'
   - id: last_fault_aux
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: active_fault_code
     type: uint8_t
     restore_value: no
     initial_value: '0'
@@ -926,11 +951,13 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 10
     lambda: |-
-      // Cmd 0x60 S[1] bit 2 (0x04) = recoverable h2o (No Water) warning (verified in 3bed8f02).
-      // Gate on !standby && S[2] != 0x00 because ACU latches S[1]=0x1C across post-cancel standby.
-      // F01-F19 hard-fault wire transport remains Unverified / Open (see protocol doc 4.7).
+      // Active when ACU asserts S[0] bit 6 (0x40, live hard fault via 0x27F0; dual-MCU corroborated)
+      // OR Cmd 0x60 S[1] bit 2 (0x04, recoverable h2o No Water warning, verified in 3bed8f02).
+      // Gate h2o on !standby && S[2] != 0x00 because ACU latches S[1]=0x1C across post-cancel standby.
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
-      return id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0;
+      const bool hard_fault = (id(reg60_s0) & 0x40) != 0;
+      const bool no_water = id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0;
+      return hard_fault || no_water;
 
   - platform: template
     name: "Water Filter Clogged"
@@ -941,10 +968,11 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 30
     lambda: |-
-      // Unverified / Open: S[4..5] carries Start Delay minutes (40b62986), not confirmed F05 faults.
-      // Disabled until live drain/filter fault wire transport is verified (protocol doc 4.7).
-      if (!id(reg60_valid)) return false;
-      return false;
+      // Dual-MCU elimination proof across BWSA RX130 ACU + XWDE/21026218901 MCF51AG96 UIs:
+      // all 8 bits of S[0] & S[1] are accounted for; F05 (0x27F0 == 0x05, drain/filter blocked)
+      // while S[0] bit 6 (0x40) is asserted is the drain/filter fault transport.
+      if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      return (id(reg60_s0) & 0x40) != 0 && id(active_fault_code) == 0x05;
 
   - platform: template
     name: "No Water"
@@ -969,14 +997,16 @@ binary_sensor:
       sorting_group_id: group_faults
       sorting_weight: 50
     lambda: |-
-      // Diagnostic watcher for never-observed S[1] bits (6, 1, 0 = mask 0x43) or unseen S[2]
-      // states outside 0x00..0x10 and 0x1C..0x20. Keeps speculative alarms out of Fault Active
-      // while surfacing any real hard-fault or clogged-filter wire flag immediately.
+      // Diagnostic watcher for never-observed-live S[0] flags (e.g. bit 6 = 0x40 active fault,
+      // bit 0 == 0 F09.01), unseen S[1] bits (6=Safety Recovery, 1=Door Open/Lock Warning,
+      // 0=Reduced Spin; mask 0x43), or unseen S[2] states outside 0x00..0x10 and 0x1C..0x20.
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
+      const uint8_t s0 = id(reg60_s0);
+      const bool abnormal_s0 = (s0 != 0x00 && s0 != 0x01 && s0 != 0x85);
       const bool unknown_s1 = (id(reg60_s1) & 0x43) != 0;
       const uint8_t s2 = id(reg60_s2);
       const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x1C && s2 <= 0x20);
-      return unknown_s1 || !known_s2;
+      return abnormal_s0 || unknown_s1 || !known_s2;
 
   - platform: gpio
     name: "Power Button Physical"
@@ -1186,6 +1216,9 @@ text_sensor:
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) {
         return {"Off / Standby"};
       }
+      if ((id(reg60_s0) & 0x40) != 0) {
+        return {"Fault"};
+      }
       if (id(reg60_s2) == 0x1F) {
         return {"Complete"};
       }
@@ -1201,9 +1234,11 @@ text_sensor:
       if (id(reg60_s2) == 0x20) {
         return {"Paused"};
       }
-      // Require S[2] != 0x00: thermal door lock (S[1] bit 4) stays ON for ~12 s after aborting
-      // a locked cycle and can persist into normal Idle boot (verified in session 32e77399).
-      bool active = (id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00;
+      // Restrict active detection to proven wash slots (0x01..0x10) so post-abort thermal
+      // door-lock cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11..0x1B) never
+      // falsely report "Running" (verified in 32e77399 + dual-MCU dump analysis).
+      const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+      bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
       if (active || id(was_running)) {
         if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+"};
         return {"Running"};
@@ -1230,14 +1265,8 @@ text_sensor:
       if (!id(reg62_valid) && !id(reg60_valid)) return {"None"};
       uint8_t p = id(reg62_valid) ? id(reg62_b9) : id(reg60_s3);
       if (p == 0x00 && id(reg60_valid)) {
-        bool paused = (id(reg60_s2) == 0x20);
-        bool complete = (id(reg60_s2) == 0x1F);
-        bool start_delay = (id(reg60_s2) == 0x1E);
-        bool demo_mode = (id(reg60_s2) == 0x1D);
-        bool autotest_mode = (id(reg60_s2) == 0x1C);
-        bool active = ((id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00) ||
-            (id(reg60_s2) != 0x00 && !paused && !complete && !start_delay && !demo_mode && !autotest_mode);
-        p = (active && !paused && !complete && !start_delay && !demo_mode && !autotest_mode) ? id(reg60_s2) : id(reg60_s3);
+        const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+        p = wash_slot ? id(reg60_s2) : id(reg60_s3);
       }
       switch (p) {
         case 0x01: return {"Mixed"};
@@ -1399,6 +1428,15 @@ text_sensor:
           return x;
     lambda: |-
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return {"Off"};
+      if ((id(reg60_s0) & 0x40) != 0) {
+        if (id(active_fault_code) != 0x00) {
+          char buf[20];
+          snprintf(buf, sizeof(buf), "Fault (F%02u)", static_cast<unsigned>(id(active_fault_code)));
+          return {buf};
+        }
+        if ((id(reg60_s0) & 0x01) == 0) return {"Fault (F09)"};
+        return {"Fault (Active)"};
+      }
       if (id(reg60_s2) == 0x1F) return {"Complete / End"};
       if (id(reg60_s2) == 0x1C) {
         // Video-verified in session 279da929: 0x00 lamp test/init, 0x01..0x02 pre-check,
@@ -1433,7 +1471,8 @@ text_sensor:
             : 0U;
         return (!id(was_running) && delay_min > 0) ? "Paused (Start Delay)" : "Paused";
       }
-      bool active = (id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00;
+      const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+      bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
       if (!active && !id(was_running)) return {"Menu / Ready"};
       if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+ Tumbling"};
       uint8_t prog = id(reg62_b9);
@@ -1514,11 +1553,22 @@ text_sensor:
           last = x;
           return x;
     lambda: |-
-      // Cmd 0x60 S[1] bit 2 (0x04) = recoverable h2o (No Water) warning (verified in 3bed8f02).
-      // Gate on !standby && S[2] != 0x00 because ACU latches S[1]=0x1C across post-cancel standby.
-      // Official 68-entry F01-F19 hard-fault wire transport remains Unverified / Open (protocol doc 4.7).
+      // Priority matching MCF51AG96 UI (FUN_00011e1c):
+      //   1. Live active hard fault (S[0] bit 6 == 1) -> F%02u from 0x27F0 (or F09 on S[0] bit 0 == 0).
+      //   2. Recoverable h2o (No Water) warning (S[1] bit 2 == 1 while S[2] != 0x00, verified in 3bed8f02).
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) {
         return {"None"};
+      }
+      if ((id(reg60_s0) & 0x40) != 0) {
+        if (id(active_fault_code) != 0x00) {
+          char buf[16];
+          snprintf(buf, sizeof(buf), "F%02u", static_cast<unsigned>(id(active_fault_code)));
+          return {buf};
+        }
+        if ((id(reg60_s0) & 0x01) == 0) {
+          return {"F09"};
+        }
+        return {"ACU Fault (S0)"};
       }
       if (id(reg60_s2) != 0x00 && (id(reg60_s1) & 0x04) != 0) {
         return {"h2o (No Water)"};
@@ -1683,8 +1733,13 @@ text_sensor:
           return x;
     lambda: |-
       if (!id(reg60_valid) || !id(reg3f_valid)) return {"Unavailable"};
-      char buf[36];
-      if (id(reg3f_step_mask) > 0xFFFFU) {
+      char buf[48];
+      if (id(reg3f_step_mask) > 0xFFFFFFFFULL) {
+        snprintf(buf, sizeof(buf), "0x%016llX (P%02X, E%02u)",
+                 static_cast<unsigned long long>(id(reg3f_step_mask)),
+                 static_cast<unsigned>(id(reg3f_prog_id)),
+                 static_cast<unsigned>(id(reg3f_elapsed_echo)));
+      } else if (id(reg3f_step_mask) > 0xFFFFULL) {
         snprintf(buf, sizeof(buf), "0x%08lX (P%02X, E%02u)",
                  static_cast<unsigned long>(id(reg3f_step_mask)),
                  static_cast<unsigned>(id(reg3f_prog_id)),
@@ -1984,9 +2039,12 @@ interval:
             clock_updated_ms = now_ms;
 
             const bool ui_standby = id(reg62_valid) && id(reg62_b10) == 0x01;
-            // Require S[2] != 0x00 so post-abort thermal door-lock cooldown (~12 s, S[1]=0x18)
-            // during Idle/Menu does not falsely start was_running / program_runtime_ms (32e77399).
-            const bool active = (id(reg60_s1) & 0x10) != 0 && id(reg60_s2) != 0x00;
+            const bool fault_mode = (id(reg60_s0) & 0x40) != 0;
+            // Restrict active/running tracking to proven wash slots (0x01..0x10) so post-abort
+            // thermal door-lock cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11..0x1B)
+            // never falsely start was_running / program_runtime_ms (32e77399 + dump analysis).
+            const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+            const bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
             const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
             const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
             const bool paused = id(reg60_s2) == 0x20;
@@ -1996,11 +2054,10 @@ interval:
             const bool cycle_complete = id(reg60_s2) == 0x1F;
             // Programs temporarily clear bit 4 (door lock) during startup Entrapment
             // and for ~0.74 s on Pause -> Resume relock while S[2] holds active <prog>.
-            const bool running_hold = id(was_running) &&
-                id(reg60_s2) != 0x00 && !cycle_complete && !paused && !start_delay && !demo_mode && !autotest_mode;
+            const bool running_hold = id(was_running) && wash_slot;
             const bool paused_hold = id(was_running) && paused;
-            if (!id(reg60_valid) || ui_standby || cycle_complete || start_delay || demo_mode || autotest_mode ||
-                (!active && !running_hold && !paused_hold)) {
+            if (!id(reg60_valid) || ui_standby || fault_mode || cycle_complete || start_delay || demo_mode ||
+                autotest_mode || (!active && !running_hold && !paused_hold)) {
               clock_running = false;
               has_recent_jump = false;
               has_recent_3f = false;
@@ -2012,7 +2069,7 @@ interval:
               }
               cycle_elapsed_ms = 0;
               estimate_budget_minutes = 0;
-              id(remaining_minutes) = (id(reg60_valid) && !ui_standby && !cycle_complete && !autotest_mode)
+              id(remaining_minutes) = (id(reg60_valid) && !ui_standby && !fault_mode && !cycle_complete && !autotest_mode)
                   ? id(nominal_program_minutes)
                   : 0;
               if (!id(reg60_valid) || ui_standby || !cycle_complete) {
@@ -2059,7 +2116,9 @@ interval:
           };
 
           auto accept_elapsed_sample = [&](const uint8_t *payload) {
-            if (!clock_running || payload[0] != 0x9E || payload[1] != 0x2F) return;
+            const uint16_t addr = static_cast<uint16_t>(payload[0]) | (static_cast<uint16_t>(payload[1]) << 8);
+            const uint16_t expected_addr = static_cast<uint16_t>(id(acu_progress_ptr) + 0x0AU);
+            if (!clock_running || addr != expected_addr) return;
             const uint16_t elapsed = (static_cast<uint16_t>(payload[2]) << 8) | payload[3];
             const bool had_prev = id(reg20_valid);
             const uint16_t prev_elapsed = id(reg20_elapsed_min);
@@ -2089,11 +2148,17 @@ interval:
           };
 
           auto accept_progress_block = [&](const uint8_t *payload) {
-            const uint32_t step_mask =
-                (static_cast<uint32_t>(payload[2]) << 24) |
-                (static_cast<uint32_t>(payload[3]) << 16) |
-                (static_cast<uint32_t>(payload[0]) << 8) |
-                static_cast<uint32_t>(payload[1]);
+            // Dual-MCU layout: P[0..1]=bits[15:0], P[2..3]=bits[31:16], P[4]=PROG_ID, P[5]=pad,
+            // P[6..7]=bits[47:32], P[8..9]=bits[63:48], P[10..11]=ELAPSED_ECHO (all u16 BE).
+            const uint64_t step_mask =
+                (static_cast<uint64_t>(payload[8]) << 56) |
+                (static_cast<uint64_t>(payload[9]) << 48) |
+                (static_cast<uint64_t>(payload[6]) << 40) |
+                (static_cast<uint64_t>(payload[7]) << 32) |
+                (static_cast<uint64_t>(payload[2]) << 24) |
+                (static_cast<uint64_t>(payload[3]) << 16) |
+                (static_cast<uint64_t>(payload[0]) << 8) |
+                static_cast<uint64_t>(payload[1]);
             const uint8_t prog_id = payload[4];
             const uint16_t elapsed_echo = (static_cast<uint16_t>(payload[10]) << 8) | payload[11];
             id(reg3f_valid) = true;
@@ -2103,9 +2168,9 @@ interval:
             if (!clock_running) return;
             last_3f_ms = clock_updated_ms;
             has_recent_3f = true;
-            if (prog_id == 0x09 && step_mask == 0x0000000FU) {
+            if (prog_id == 0x09 && step_mask == 0x0000000FULL) {
               apply_remaining_jump(2);
-            } else if (prog_id == 0x0B && step_mask == 0x000007FFU) {
+            } else if (prog_id == 0x0B && step_mask == 0x000007FFULL) {
               apply_remaining_jump(5);
             }
           };
@@ -2177,8 +2242,12 @@ interval:
                 if (cmd != 0x60 && cmd != 0x61 && cmd != 0x62) {
                   id(i2c_frame_has_aux_cmd) = true;
                 }
-                if (ch == 0x00 && cmd == 0x49) {
-                  // Node 0x00 Cmd 0x49 uses an 8-bit additive checksum (sum(bytes) & 0xFF).
+                if ((ch & 0x02) != 0) {
+                  // Bit 1 (0x02) is rejected by ACU protocol parser (BWSA 0xFFFF4BE4).
+                  continue;
+                }
+                if (ch == 0x00) {
+                  // Frame byte 2 == 0x00 ALWAYS selects 8-bit additive checksum (sum(bytes) & 0xFF).
                   uint16_t total00 = 5 + plen + 1;
                   if (i + total00 <= raw_len) {
                     uint8_t sum = 0;
@@ -2188,7 +2257,7 @@ interval:
                       id(i2c_seg_crc_ok)++;
                       id(i2c_frame_has_valid_crc) = true;
                       id(i2c_last_activity_ms) = now_ms;
-                      if (plen == 0x28) {
+                      if (cmd == 0x49 && plen == 0x28) {
                         // Bytes +03..+05 encode ACU FW2 in packed BCD (e.g. 35 01 10 -> "35.01.10").
                         char fw_buf[16];
                         snprintf(fw_buf, sizeof(fw_buf), "%02X.%02X.%02X",
@@ -2196,15 +2265,48 @@ interval:
                         if (id(acu_firmware_version).state != fw_buf) {
                           id(acu_firmware_version).publish_state(fw_buf);
                         }
-                        // Bytes +26..+27 (0x3194) & +28..+29 (0x27F0) advertise ACU Last Fault RAM pointers (279da929).
+                        // Unpack dynamic ACU pointers (+08 SF base, +10 LUT base, +26 Fault Hist, +28 Active Fault).
+                        uint16_t sf_base = (static_cast<uint16_t>(raw[i + 13]) << 8) | raw[i + 14];
+                        uint16_t lut_base = (static_cast<uint16_t>(raw[i + 15]) << 8) | raw[i + 16];
                         uint16_t fault_addr = (static_cast<uint16_t>(raw[i + 31]) << 8) | raw[i + 32];
-                        uint16_t aux_addr = (static_cast<uint16_t>(raw[i + 33]) << 8) | raw[i + 34];
+                        uint16_t active_addr = (static_cast<uint16_t>(raw[i + 33]) << 8) | raw[i + 34];
+                        if (sf_base != 0x0000U && sf_base != 0xFFFFU) {
+                          id(acu_setting_base) = sf_base;
+                        }
+                        if (lut_base != 0x0000U && lut_base != 0xFFFFU) {
+                          id(acu_lookup_table_addr) = lut_base;
+                        }
                         if (fault_addr != 0x0000U && fault_addr != 0xFFFFU) {
                           id(acu_last_fault_addr) = fault_addr;
                         }
-                        if (aux_addr != 0x0000U && aux_addr != 0xFFFFU) {
-                          id(acu_last_fault_aux_addr) = aux_addr;
+                        if (active_addr != 0x0000U && active_addr != 0xFFFFU) {
+                          id(acu_last_fault_aux_addr) = active_addr;
                         }
+                        static bool ident_logged = false;
+                        static uint16_t logged_sf = 0, logged_lut = 0, logged_fh = 0, logged_af = 0;
+                        if (!ident_logged || logged_sf != id(acu_setting_base) ||
+                            logged_lut != id(acu_lookup_table_addr) || logged_fh != id(acu_last_fault_addr) ||
+                            logged_af != id(acu_last_fault_aux_addr)) {
+                          ident_logged = true;
+                          logged_sf = id(acu_setting_base);
+                          logged_lut = id(acu_lookup_table_addr);
+                          logged_fh = id(acu_last_fault_addr);
+                          logged_af = id(acu_last_fault_aux_addr);
+                          ESP_LOGI("i2c_ident", "FW2=%s cap=0x%02X lock=0x%02X sf_base=0x%04X lut=0x%04X fault_hist=0x%04X active_fault=0x%04X",
+                                   fw_buf, raw[i + 7], raw[i + 18], logged_sf, logged_lut, logged_fh, logged_af);
+                        }
+                      } else if (cmd != 0x49) {
+                        char hex_aux[96];
+                        int pos = snprintf(hex_aux, sizeof(hex_aux), "CH%02X CMD%02X L%02X:", ch, cmd, plen);
+                        for (uint8_t k = 0; k < plen && pos < 88; k++) {
+                          pos += snprintf(hex_aux + pos, sizeof(hex_aux) - pos, " %02X", raw[i + 5 + k]);
+                        }
+                        if (id(decoded_aux_hex).state != hex_aux) {
+                          id(decoded_aux_hex).publish_state(hex_aux);
+                        }
+                        char anom[96];
+                        snprintf(anom, sizeof(anom), "NEW %s", hex_aux);
+                        latch_anomaly(anom);
                       }
                       i += (total00 - 1);
                     }
@@ -2231,6 +2333,10 @@ interval:
                       const uint8_t s5 = raw[i + 10];
                       const uint8_t s6 = raw[i + 11];
                       id(reg60_valid) = true;
+                      id(reg60_s0) = s0;
+                      if ((s0 & 0x40) == 0) {
+                        id(active_fault_code) = 0;
+                      }
                       id(reg60_s1) = s1;
                       id(reg60_s2) = s2;
                       id(reg60_s3) = s3;
@@ -2303,7 +2409,9 @@ interval:
                     } else if (cmd == 0x20 && plen == 0x04) {
                       if (ch == 0x01) {
                         accept_elapsed_sample(raw + i + 5);
-                        if (raw[i + 5] != 0x9E || raw[i + 6] != 0x2F) {
+                        const uint16_t addr20 = static_cast<uint16_t>(raw[i + 5]) | (static_cast<uint16_t>(raw[i + 6]) << 8);
+                        const uint16_t expected20 = static_cast<uint16_t>(id(acu_progress_ptr) + 0x0AU);
+                        if (addr20 != expected20) {
                           char anom[64];
                           snprintf(anom, sizeof(anom), "CMD20 ADDR %02X%02X: %02X %02X",
                                    raw[i + 6], raw[i + 5], raw[i + 7], raw[i + 8]);
@@ -2319,6 +2427,10 @@ interval:
                     } else if (cmd != 0x60 && cmd != 0x61 && cmd != 0x62) {
                       const bool is_known_aux = (ch == 0x01) && (cmd == 0x3F || cmd == 0x5F || cmd == 0x20);
                       const bool emit_aux = (plen > 1) || (ch == 0x01 && cmd == 0x3F && plen == 0x01) || !is_known_aux;
+                      const uint16_t sf_hdr_start = static_cast<uint16_t>(id(acu_setting_base) + 0x12U);
+                      const uint16_t sf_hdr_end = static_cast<uint16_t>(id(acu_setting_base) + 0x15U);
+                      const uint16_t lut40_start = static_cast<uint16_t>(id(acu_lookup_table_addr) + 0x50U);
+                      const uint16_t lut40_end = static_cast<uint16_t>(id(acu_lookup_table_addr) + 0x51U);
                       if (ch == 0x01 && cmd == 0x3F && plen == 0x0C) {
                         id(reg3f_req_valid) = false;
                         accept_progress_block(raw + i + 5);
@@ -2328,24 +2440,39 @@ interval:
                                    raw[i + 10], raw[i + 11], raw[i + 12], raw[i + 13], raw[i + 14], raw[i + 9]);
                           latch_anomaly(anom);
                         }
+                      } else if (ch == 0x01 && cmd == 0x3F && plen == 0x02 && id(reg3f_req_valid)) {
+                        // 2-byte Cmd 0x3F response (e.g. LookupTable[40] progress-block pointer).
+                        if (id(reg3f_req_start) == lut40_start && id(reg3f_req_end) == lut40_end) {
+                          uint16_t ptr = (static_cast<uint16_t>(raw[i + 5]) << 8) | raw[i + 6];
+                          if (ptr != 0x0000U && ptr != 0xFFFFU) {
+                            id(acu_progress_ptr) = ptr;
+                          }
+                        }
+                        id(reg3f_req_valid) = false;
                       } else if (ch == 0x01 && cmd == 0x3F && plen == 0x04) {
-                        // Capture 1-byte Cmd 0x3F single-address requests (START == END, uint16 LE)
-                        // such as 94 31 94 31 (0x3194) and F0 27 F0 27 (0x27F0) verified in 279da929.
                         uint16_t req_start = static_cast<uint16_t>(raw[i + 5]) | (static_cast<uint16_t>(raw[i + 6]) << 8);
                         uint16_t req_end = static_cast<uint16_t>(raw[i + 7]) | (static_cast<uint16_t>(raw[i + 8]) << 8);
-                        if (req_start == req_end) {
+                        const bool is_sf_hdr_reply = id(reg3f_req_valid) &&
+                            id(reg3f_req_start) == sf_hdr_start && id(reg3f_req_end) == sf_hdr_end &&
+                            !(req_start == sf_hdr_start && req_end == sf_hdr_end);
+                        if (is_sf_hdr_reply) {
+                          // Boot Setting File header reply (word[9] = word-offset * 2 to ACU Setting File CRC).
+                          uint16_t word9 = (static_cast<uint16_t>(raw[i + 5]) << 8) | raw[i + 6];
+                          if (word9 != 0x0000U && word9 != 0xFFFFU) {
+                            id(acu_sf_crc_addr) = static_cast<uint16_t>(id(acu_setting_base) + static_cast<uint16_t>(word9 * 2U));
+                          }
+                          id(reg3f_req_valid) = false;
+                        } else if (req_start <= req_end && static_cast<unsigned>(req_end - req_start) <= 0x40U) {
                           id(reg3f_req_valid) = true;
                           id(reg3f_req_start) = req_start;
                           id(reg3f_req_end) = req_end;
-                        } else {
-                          id(reg3f_req_valid) = false;
-                        }
-                        if (req_start <= req_end && static_cast<unsigned>(req_end - req_start) <= 0x40U) {
+                          const uint16_t sf_crc_end = static_cast<uint16_t>(id(acu_sf_crc_addr) + 1U);
+                          const uint16_t prog_end = static_cast<uint16_t>(id(acu_progress_ptr) + 0x0BU);
                           const bool known_range =
-                              (req_start == 0x6012U && req_end == 0x6015U) ||
-                              (req_start == 0x93D0U && req_end == 0x93D1U) ||
-                              (req_start == 0x2F1AU && req_end == 0x2F1BU) ||
-                              (req_start == 0x2F94U && req_end == 0x2F9FU) ||
+                              (req_start == sf_hdr_start && req_end == sf_hdr_end) ||
+                              (req_start == id(acu_sf_crc_addr) && req_end == sf_crc_end) ||
+                              (req_start == lut40_start && req_end == lut40_end) ||
+                              (req_start == id(acu_progress_ptr) && req_end == prog_end) ||
                               (req_start == id(acu_last_fault_addr) && req_end == id(acu_last_fault_addr)) ||
                               (req_start == id(acu_last_fault_aux_addr) && req_end == id(acu_last_fault_aux_addr));
                           if (!known_range) {
@@ -2354,6 +2481,8 @@ interval:
                                      static_cast<unsigned>(req_start), static_cast<unsigned>(req_end));
                             latch_anomaly(anom);
                           }
+                        } else {
+                          id(reg3f_req_valid) = false;
                         }
                       } else if (ch == 0x01 && cmd == 0x3F && plen == 0x01 &&
                                  id(reg3f_req_valid) && id(reg3f_req_start) == id(reg3f_req_end)) {
@@ -2374,6 +2503,9 @@ interval:
                         } else if (addr == id(acu_last_fault_aux_addr)) {
                           id(last_fault_aux_valid) = true;
                           id(last_fault_aux) = val;
+                          if ((id(reg60_s0) & 0x40) != 0) {
+                            id(active_fault_code) = val;
+                          }
                           if (id(reg60_s2) != 0x1C) {
                             char anom[64];
                             snprintf(anom, sizeof(anom), "3F FAULT %04X=%02X (S2=%02X)",
@@ -2388,9 +2520,11 @@ interval:
                              raw[i + 6] == 0x06 || raw[i + 6] == 0x07));
                         if (plen == 0x02 && raw[i + 5] == 0x01 && raw[i + 6] == 0x06) {
                           // UI -> ACU final sleep / power-down command (01 06, ~30.8 s after door unlock).
-                          // Ignore warm-wake (01 07, 13974f7d) and Autotest service signal (01 04, 279da929).
+                          // Ignore warm-wake (01 07, 13974f7d) and Autotest Fault-History top-slot ack (01 04, 279da929).
                           id(reg62_b10) = 0x01;
                           id(reg60_valid) = false;
+                          id(reg60_s0) = 0;
+                          id(active_fault_code) = 0;
                           id(reg62_valid) = false;
                           id(reg3f_valid) = false;
                           id(reg3f_req_valid) = false;
@@ -2481,6 +2615,8 @@ interval:
           // Clear decoded state if no valid A5 EE packet received for > 6 seconds (Off / Standby)
           if (id(i2c_last_activity_ms) == 0 || (now - id(i2c_last_activity_ms)) >= 6000) {
             id(reg60_valid) = false;
+            id(reg60_s0) = 0;
+            id(active_fault_code) = 0;
             id(reg62_valid) = false;
             id(reg62_b10) = 0;
             id(reg3f_valid) = false;

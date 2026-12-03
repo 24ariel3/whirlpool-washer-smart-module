@@ -7,7 +7,7 @@
  * 2-step hold confirmations.
  */
 
-export const CARD_VERSION = "1.1.3";
+export const CARD_VERSION = "1.1.4";
 export const CARD_TAG = "whirlpool-washer-panel-card";
 
 /**
@@ -163,6 +163,7 @@ const ACTIVE_CANCELABLE_STATES = new Set([
   "FreshCare+",
   "Demo Mode",
   "Autotest / Service",
+  "Fault",
 ]);
 
 function escapeHtml(value) {
@@ -1989,8 +1990,10 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     const remFormatted = this._stateStr("remaining_time_formatted", "0:00");
     const delayFormatted = this._stateStr("start_delay_remaining_formatted", "0:00");
     const lastStoredFault = this._stateStr("last_stored_fault", "Unavailable");
+    const faultCode = this._stateStr("fault_code", "None");
+    const filterClogged = this._isOn("water_filter_clogged");
     const noWater = this._isOn("no_water") || phase === "Paused (No Water - h2o)";
-    const faultActive = this._isOn("fault_active") || noWater;
+    const faultActive = this._isOn("fault_active") || noWater || filterClogged;
     const unverifiedAlert = this._isOn("unverified_alert_flag");
     const anomalyRaw = this._stateStr("protocol_anomaly_latch", "").trim();
     const protocolAnomalyLatched = Boolean(anomalyRaw && anomalyRaw.toLowerCase() !== "none");
@@ -2010,8 +2013,13 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     const isAutotestLastFault = isAutotest && phase === "Autotest (Last Fault)";
     const isPausedAutotest = powered && cycleState === "Paused" && phase === "Paused (Autotest)";
     const storedFaultMatch = /^(F\d{2})/i.exec(lastStoredFault.trim());
+    const liveFaultMatch = /^(F\d{2})/i.exec(faultCode.trim());
+    const isLiveHardFault =
+      powered &&
+      !isAutotest &&
+      (cycleState === "Fault" || Boolean(liveFaultMatch) || filterClogged || (faultActive && !noWater));
 
-    // Priority 1..10 matching references/entity-and-panel-map.md
+    // Priority 1..11 matching MCF51AG96 UI (FUN_00011e1c) & entity-and-panel-map.md
     let digits = "    ";
     let showColon = false;
     let blinkDigits = false;
@@ -2034,6 +2042,18 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     } else if (cycleState === "Off / Standby") {
       digits = "    ";
       subtitle = doorLocked ? "Standby · Door Locked" : "Off / Standby";
+    } else if (isLiveHardFault) {
+      digits = liveFaultMatch ? ` ${liveFaultMatch[1].toUpperCase()}` : "  F-";
+      showColon = false;
+      blinkDigits = true;
+      alertRedDigits = true;
+      if (filterClogged) {
+        subtitle = "Fault · Water Filter Clogged (F05)";
+      } else if (liveFaultMatch) {
+        subtitle = `Fault · Call Service (${liveFaultMatch[1].toUpperCase()})`;
+      } else {
+        subtitle = "Fault · Call Service";
+      }
     } else if (noWater) {
       digits = " h2o";
       blinkDigits = true;
@@ -2118,7 +2138,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     let phaseStates = [0, 0, 0];
     if (isLampTest) {
       phaseStates = [1, 1, 1];
-    } else if (powered && !noWater && !isAutotest && !isPausedAutotest && cycleState !== "Complete") {
+    } else if (powered && !isLiveHardFault && !noWater && !isAutotest && !isPausedAutotest && cycleState !== "Complete") {
       if (cycleState === "Idle / Menu") {
         const p = PROGRAM_BY_NAME[program];
         phaseStates = p ? [...p.phases] : [1, 1, 1];
@@ -2131,10 +2151,14 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       }
     }
 
-    // Glass LED indicator states (confirmed against Session D 18:88 lamp test & F20 video)
+    // Glass LED indicator states (confirmed against Session D 18:88 lamp test, F20 video, and dual-MCU fault decode)
     const serviceLed =
-      isLampTest || (isAutotestLastFault && Boolean(storedFaultMatch)) ? "red-on" : "";
-    const filterLed = isLampTest ? "red-on" : "";
+      isLampTest || (isAutotestLastFault && Boolean(storedFaultMatch))
+        ? "red-on"
+        : isLiveHardFault && !filterClogged
+        ? "red-blink"
+        : "";
+    const filterLed = isLampTest ? "red-on" : filterClogged ? "red-blink" : "";
     const doorLockLed =
       isLampTest || (doorLocked && !isAutotest && !isPausedAutotest) ? "red-on" : "";
     const noWaterLed = isLampTest ? "red-on" : noWater ? "red-blink" : "";
@@ -2654,8 +2678,8 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     }
 
     const ledSpecs = [
-      ["service", m.serviceLed, m.serviceLed ? "Call Service / Stored Fault" : "Call Service (inactive)"],
-      ["filter", m.filterLed, m.isLampTest ? "Water Filter (Lamp Test)" : "Water Filter (unverified — inert)"],
+      ["service", m.serviceLed, m.serviceLed ? "Call Service / Fault" : "Call Service (inactive)"],
+      ["filter", m.filterLed, m.isLampTest ? "Water Filter (Lamp Test)" : m.filterLed ? "Water Filter Clogged (F05)" : "Water Filter (inactive)"],
       ["doorLock", m.doorLockLed, m.doorLocked ? "Door Locked" : "Door Unlocked"],
       ["noWater", m.noWaterLed, m.noWater ? "No Water (h2o)" : "Water Supply OK"],
       ["freshcare", m.freshcareLed, "FreshCare+"],
@@ -2795,7 +2819,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
             <!-- Center Glossy Jet-Black Big-Digit LED Glass (real FFB 8248 BV IL lamp-test geometry) -->
             <div class="glass-screen ${m.faultActive || (m.serviceLed && !m.isLampTest) ? "fault-glow" : ""}" data-slot="glass-screen">
               <div class="glass-top-row" aria-label="Phase and Status LEDs">
-                <span class="glass-led ${m.serviceLed}" data-led="service" title="${m.serviceLed ? "Call Service / Stored Fault" : "Call Service (inactive)"}">${ICONS.service}</span>
+                <span class="glass-led ${m.serviceLed}" data-led="service" title="${m.serviceLed ? "Call Service / Fault" : "Call Service (inactive)"}">${ICONS.service}</span>
                 <span class="glass-top-group" aria-label="Washing Phases">
                   <span class="${phaseCls(m.phaseStates[0])}" data-phase-idx="0" title="Wash">${ICONS.phaseWash}</span>
                   <span class="${phaseCls(m.phaseStates[1])}" data-phase-idx="1" title="Rinse">${ICONS.phaseRinse}</span>
@@ -2810,7 +2834,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
 
               <div class="glass-mid-row">
                 <div class="glass-side-col left">
-                  <span class="glass-led ${m.filterLed}" data-led="filter" title="${m.isLampTest ? "Water Filter (Lamp Test)" : "Water Filter (unverified — inert)"}">${ICONS.filter}</span>
+                  <span class="glass-led ${m.filterLed}" data-led="filter" title="${m.isLampTest ? "Water Filter (Lamp Test)" : m.filterLed ? "Water Filter Clogged (F05)" : "Water Filter (inactive)"}">${ICONS.filter}</span>
                 </div>
                 <div class="digits-wrap ${m.blinkDigits ? "blink" : ""} ${m.alertRedDigits ? "alert-red" : ""} ${!m.online || this._prefixWarning ? "offline" : ""}" data-slot="digits-wrap">
                   ${renderSeg7Display(m.digits, m.showColon, v.digitsPowered)}
