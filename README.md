@@ -294,7 +294,7 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 | **Child Key Lock (`B[8]`), Door Closed/Locked (`S[1]` bits `3/4`)** | **Verified Live** | Verified including `~12.1 s` post-abort cooldown & unlock-gated `Cmd 0x5F 01 06` sleep |
 | **No Water (`h2o`), Demo Mode & Autotest (`F20`)** | **Verified Live** | `S[1] bit 2` `h2o`, `S[2]=0x1D` Demo (`dOn`), `S[2]=0x1C` Autotest + `0x3194` Last Fault recall |
 | **Remote Button Control, Physical Sensors & ESPHome Web UI** | **Verified Live** | All 8 buttons wired with `button_busy`, live GPIO press binary sensors, built-in `web_server` v3 & 2-step HA confirms |
-| **6-Melody Piezo Player + HA Card Selector** | **Validated (Codegen & Tests)** | Single shared `LEDC` player, High-Z restore, unit/C++17/HA card parity tests & ESPHome codegen *(awaiting OTA flash)* |
+| **6-Melody Piezo Player + HA Card Selector** | **Verified Live** | Single shared `LEDC` player on `GPIO13` (High-Z idle restore), unit/HA card parity tests & live washer OTA verification |
 
 ---
 

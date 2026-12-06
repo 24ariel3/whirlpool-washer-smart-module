@@ -1,5 +1,5 @@
 substitutions:
-  washer_source_sha256: "untracked"
+  washer_source_sha256: "87d304a50c0b63d35678fe9905cfecee959f0bbafe431dafe7d3ef8455d29c47"
 
 esphome:
   name: washing-machine
