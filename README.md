@@ -34,9 +34,10 @@ By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing c
 6. [ESPHome Firmware Architecture](#6-esphome-firmware-architecture)
 7. [Home Assistant Integration & Custom Fascia Card](#7-home-assistant-integration--custom-fascia-card)
 8. [What We Achieved & What Works Today](#8-what-we-achieved--what-works-today)
-9. [What Is Still Open / Known Limitations](#9-what-is-still-open--known-limitations)
-10. [Quick Start, Tools & Validation](#10-quick-start-tools--validation)
-11. [Repository Structure](#11-repository-structure)
+9. [What Is Still Open](#9-what-is-still-open)
+10. [Known Limitations](#10-known-limitations)
+11. [Quick Start, Tools & Validation](#11-quick-start-tools--validation)
+12. [Repository Structure](#12-repository-structure)
 
 ---
 
@@ -184,10 +185,64 @@ No OEM protocol documentation exists publicly for the **Whirlpool / Indesit WIND
 ### 5.1 Passive I²C Capture Architecture
 We use a **START-triggered Core-1 IRAM Level-3 burst-polling ISR** with a continuous **`2.00 µs` (`480`-cycle) `SCL` glitch filter** (`GPIO34`/`GPIO35`, `2048`-entry atomic ring buffer) rather than per-edge GPIO interrupts. Because FreeRTOS critical sections introduce `8–20+ µs` interrupt masking, ESP32 `[GPIO-3.14]` edge-latch behavior can drop simultaneous bank edges, and `~23–32%` of falling `SCL` transitions show brief (`0.34–1.50 µs`) ringing, arming only on `START` and tight-polling `GPIO_IN1_REG` across the `~6–9 ms` transaction captures the `~47 kHz` bus with `100%` CRC-OK (`0` bad CRCs, `0` overflows even across `87-minute` `1700 W` heating and high-speed spin cycles).
 
-### 5.2 Protocol Scope & Fault Catalog
-Registers, checksums (`ch=0x00 SUM8` vs. `ch=0x01 CRC-16/CCITT-FALSE`), and state transitions were verified using hardware bus captures paired with panel observation across complete dry/wet cycles (`50,000+` frames) and cross-checked against sister-model WINDY firmware images (`BWSA 61051` `RX130`, `XWDE 861480X` `MCF51AG96`, and `21026218901`). The specification also documents the **official Arcadia & WINDY Fault Reference (`F01–F31` + `S[5]` sub-codes)** ([§4.7](./docs/whirlpool-windy-i2c-protocol.md#47-official-arcadia--windy-fault-reference)), `Start Delay` (`35` steps `0:30–24h`), `Demo Mode` (`S[2]=0x1D`), `h2o` (`S[1] bit 2`), and **Service Autotest** (`S[2]=0x1C`, `0x3194` fault recall).
+### 5.2 Wire-Level I²C Frame Envelope & Checksums ([Protocol Spec §2](./docs/whirlpool-windy-i2c-protocol.md#2-wire-level-i²c-transaction-formats--frame-envelopes))
+Every transfer on the `~47 kHz` bus is initiated by the UI board (`Master`) addressing the ACU (`Slave @ 0x48`: `0x90` write / `0x91` read). ACU read replies always begin with an application ACK byte `0x5A`:
 
-### 5.3 Decoded I²C Command Map (Slave Address `0x48`)
+```text
+Write-Then-Read (0x60 / 0x62 / 0x3F):
+  [S] 0x48(W)+ A5 EE NODE CMD LEN PAYLOAD CRC_HI CRC_LO [Sr] 0x48(R)+ 5A A5 EE NODE CMD LEN REPLY CRC_HI CRC_LO ! [P]
+
+Write-With-ACK (0x61 / 0x20 / 0x5F):
+  [S] 0x48(W)+ A5 EE 01 CMD LEN PAYLOAD CRC_HI CRC_LO [Sr] 0x48(R)+ 5A ! [P]
+```
+
+| Byte Offset | Field | Format / Value | Description |
+|---:|---|---|---|
+| `0..1` | `SYNC[1:0]` | `0xA5 0xEE` | Fixed frame header (follows `0x5A` ACK byte on reads) |
+| `2` | `NODE` | `0x00` / `0x01` | `0x00` = boot `SUM8` channel (`Cmd 0x49`); `0x01` = active `CRC-16` channel |
+| `3` | `CMD` | `uint8` | Opcode (`0x49`, `0x60`, `0x61`, `0x62`, `0x3F`, `0x20`, `0x5F`) |
+| `4` | `LEN` | `uint8` | Payload length in bytes (`0..N-1`) |
+| `5..5+L-1` | `PAYLOAD` | `LEN` bytes | Command parameters or response register block |
+| Tail | `CRC-16` / `SUM8` | `uint16 BE` / `uint8` | `CRC-16/CCITT-FALSE` (`poly=0x1021, init=0xFFFF`) for `Node 0x01`; `sum & 0xFF` for `Node 0x00` |
+
+### 5.3 How the UI Talks to the ACU ([Protocol Spec §5.1](./docs/whirlpool-windy-i2c-protocol.md#51-how-the-ui-talks-to-the-acu-and-vice-versa))
+The **UI board** owns the remaining-time display (`max(1, nominal - elapsed)`) and `~60.76 s` elapsed-minute tick, while the **ACU** executes actuators, sub-phase transitions (`S[3]`), completed-step bitmasks (`STEP_MASK`), and live Start Delay countdowns (`S[4..5]`):
+
+```mermaid
+sequenceDiagram
+    participant UI as UI Board (I2C Master / Display)
+    participant ACU as ACU Main Board (I2C Slave 0x48)
+
+    Note over UI,ACU: 1. Power-On Handshake & Setup
+    UI->>ACU: Cmd 0x49 (Node 0x00, sum8): Identify (2x)
+    UI->>ACU: Cmd 0x3F: Read SF/CRC pointers (0x6012, 0x93D0, 0x2F1A, 0x2F94)
+    UI->>ACU: Cmd 0x61 (W): Program, Temp, Spin, Options (B[10]=0x02)
+    UI->>ACU: Cmd 0x20 (W): Reset elapsed RAM 0x2F9E = 0
+    UI->>ACU: Cmd 0x61 (W): Start trigger (B[7]=0x02)
+    ACU-->>UI: Cmd 0x60 (R): Door Locked (S[1] bit 4=1), S[2]=prog, S[3]=0x00
+
+    Note over UI,ACU: 2. Regular Polling & Elapsed-Minute Countdown
+    loop Every ~0.64 s poll / ~60.76 s UI tick
+        ACU-->>UI: Cmd 0x60 / 0x62 (R): Flags S[0..6], sump NTC, echoed B[0..10]
+        UI->>ACU: Cmd 0x20 (W): 9E 2F 00 [elapsed] (suppressed if S[1] bits 7 or 5 set)
+    end
+
+    Note over UI,ACU: 3. Adaptive Time Jump (on S[3] phase change)
+    ACU-->>UI: Cmd 0x60 (R): S[3] advances to new phase
+    UI->>ACU: Cmd 0x3F (W): Read progress block 0x2F94..9F (STEP_MASK)
+    UI->>ACU: +3..44 ms -> Cmd 0x20 (W): Write adjusted elapsed minute
+
+    Note over UI,ACU: 4. Completion, Door Unlock & Unlock-Gated Sleep
+    ACU-->>UI: Cmd 0x60 (R): S[2]=0x1F (End) -> door unlocks (S[1] bit 4=0)
+    UI->>ACU: Cmd 0x61 (W): Power Off (B[7]=0x03, B[10]=0x01)
+    Note over UI,ACU: ~30.8 s unlock-gated cooldown
+    UI->>ACU: Cmd 0x5F (W): 01 06 (final bus sleep)
+```
+
+### 5.4 Protocol Scope & Fault Catalog
+Registers, checksums (`ch=0x00 SUM8` vs. `ch=0x01 CRC-16/CCITT-FALSE`), and state transitions were verified using hardware bus captures paired with panel observation across complete dry/wet cycles (`50,000+` frames) and cross-checked against sister-model WINDY firmware images (`BWSA 61051` `RX130`, `XWDE 861480X` `MCF51AG96`, and `21026218901`). The specification also documents the **official Arcadia & WINDY Fault Reference (`F01–F31` + `S[5]` sub-codes)** ([§4.7](./docs/whirlpool-windy-i2c-protocol.md#47-official-arcadia--windy-fault-reference)), **Nominal Program Durations (`14/14` programs)** ([§5.2](./docs/whirlpool-windy-i2c-protocol.md#52-nominal-program-durations-reference-ffb-8248-bv-il)), `Start Delay` (`35` steps `0:30–24h`), `Demo Mode` (`S[2]=0x1D`), `h2o` (`S[1] bit 2`), and **Service Autotest** (`S[2]=0x1C`, `0x3194` fault recall).
+
+### 5.5 Decoded I²C Command Map (Slave Address `0x48`)
 
 | Node | Cmd | Req / Rsp `LEN` | Checksum | Role |
 |---|---|---|---|---|
@@ -243,22 +298,28 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 
 ---
 
-## 9. What Is Still Open / Known Limitations
+## 9. What Is Still Open
 
-- **Physical Rotary Dial Is Read-Only:** Turning between the 14 wash programs requires rotating the physical selector knob on the machine (all option buttons, Power, Start/Pause, Delay, and Lock work remotely).
-- **OEM Beeps Are Shared on `PTF4`:** Because wire `9` taps the `MCF51AG96` buzzer trace directly before its onboard base resistor, OEM button/end beeps still play (the ESP32 melody player waits for `piezo_buzzer` to go quiet before playing).
 - **Unseen Mid-Cycle Live Faults (*Unverified live on `FFB 8248 BV IL`*):**
   - Live `S[0] bit 6` (`0x40`) + `0x27F0` active fault codes (`F01–F19`, `F05` Water Filter Clogged) are wired into `Fault Code`, `Protocol Anomaly Latch`, and `Unverified Alert Flag`, awaiting first natural live occurrence.
   - **`S[1] bit 1` (`0x02`, Door Open / Lock Warning):** Needs a 5-second dry door-ajar test to observe live on `FFB 8248 BV IL`.
   - **`S[1] bit 0` (`0x01`, Reduced Spin)** and **`S[1] bit 6` (`0x40`, Safety Recovery):** Never observed non-zero live yet (`Unverified Alert Flag` watches bitmask `0x43`).
-- **Remaining Program Time Tables & Sub-Phases:** Systematic sweeps across all 14 programs × 5 options remain to fill in remaining `compute_nominal_minutes()` Spin/FreshCare+ deltas, `White 90°C` `B[6]` remapping, and `S[3]` sub-phase ladders beyond `Mixed`, `Spin & Drain`, `Rinse & Spin`, `Autotest`, and `Demo`.
+- **Remaining Sub-Phase & Prewash Details:** Pre-start duration tables are verified across all **`14/14` programs** (`Temperature`, `Spin`, `FreshCare+`, `Clean+`, and `Intensive Rinse`); remaining items are `White 90°C` `B[6]` prewash slot confirmation and `S[3]` sub-phase ladders beyond `Mixed`, `Spin & Drain`, `Rinse & Spin`, `Autotest`, and `Demo`.
 - **Optional Next Features:** Automatic event-triggered jingles (e.g., Wash Complete / Door Unlock), and `LookupTable[53]` (`6th Sense` load-sensing struct) live decode once observed on `Cmd 0x3F`.
 
 ---
 
-## 10. Quick Start, Tools & Validation
+## 10. Known Limitations
 
-### 10.1 Included Companion Tools (`tools/`)
+- **Physical Rotary Dial Is Read-Only:** Turning between the 14 wash programs requires rotating the physical selector knob on the machine (all option buttons, Power, Start/Pause, Delay, and Lock work remotely).
+- **OEM Beeps Are Shared on `PTF4`:** Because wire `9` taps the `MCF51AG96` buzzer trace directly before its onboard base resistor, OEM button/end beeps still play (the ESP32 melody player waits for `piezo_buzzer` to go quiet before playing).
+- **Passive Bus Listening Only:** By design, the ESP32 never transmits on the `0x48` I²C bus — controls actuate via panel switch lines while telemetry is sniffed passively, preserving OEM timing and fail-safes.
+
+---
+
+## 11. Quick Start, Tools & Validation
+
+### 11.1 Included Companion Tools (`tools/`)
 
 | Tool | Purpose |
 |---|---|
@@ -269,7 +330,7 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 | [`tools/test_ha_panel_parity.py`](./tools/test_ha_panel_parity.py) | Validates Home Assistant card (`whirlpool-washer-panel-card.js`) & `preview.html` parity with firmware entities and options |
 | [`tools/test_schematic_parity.py`](./tools/test_schematic_parity.py) | Checks firmware GPIO extraction, KiCad BOM CSV, and `kicad-cli` schematic netlist/ERC parity *(requires `kicad-cli` + synced symbol libraries)* |
 
-### 10.2 Build, Flash & Test Steps
+### 11.2 Build, Flash & Test Steps
 
 1. **Create secrets (never commit `secrets.yaml`):**
    Copy [`firmware/secrets.example.yaml`](./firmware/secrets.example.yaml) to `firmware/secrets.yaml` and fill in your Wi-Fi SSID/password, OTA password, fallback AP password, and a random 32-byte Base64 API encryption key.
@@ -301,7 +362,7 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 
 ---
 
-## 11. Repository Structure
+## 12. Repository Structure
 
 ```text
 .

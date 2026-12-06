@@ -2253,38 +2253,75 @@ interval:
             return crc;
           };
 
-          // Nominal Whirlpool WINDY 8kg Program Duration Lookup (in minutes)
+          // Nominal Whirlpool WINDY 8kg Program Duration Lookup (in minutes; Spin B[1] & FreshCare+ B[4] do not alter duration)
           auto compute_nominal_minutes = [](uint8_t prog, uint8_t temp, uint8_t rinse, uint8_t clean) -> int {
-            int base = 0;
+            auto lookup_temp = [&](const int *table, size_t len, int fallback) -> int {
+              return (temp >= 0x01 && static_cast<size_t>(temp - 0x01) < len) ? table[temp - 0x01] : fallback;
+            };
+            auto rinse_fast_daily = [&]() -> int {
+              if (rinse == 0x02) return 10;
+              if (rinse == 0x03) return 28;
+              if (rinse == 0x04) return 42;
+              return 0;
+            };
+            auto rinse_per_level = [&](int step) -> int {
+              return (rinse >= 0x02 && rinse <= 0x04) ? static_cast<int>(rinse - 0x01) * step : 0;
+            };
             switch (prog) {
-              case 0x01: base = 60;  break; // Mixed (1:00 default)
-              case 0x02: base = 155; break; // White (2:35 default)
-              case 0x03: base = 255; break; // Cotton (4:15 verified on display)
-              case 0x04: base = 230; break; // ECO 40-60 (3:50 default)
-              case 0x06: base = 95;  break; // Sport (1:35 default)
-              case 0x07: base = 90;  break; // Duvet (1:30 default)
-              case 0x08: base = 20;  break; // Steam Refresh (0:20 default)
-              case 0x09: base = 10;  break; // Spin & Drain (0:10 verified on display)
-              case 0x0A: base = 55;  break; // Rinse & Spin (0:55 default)
-              case 0x0B: base = 30;  break; // Rapid 30' (0:30 default)
-              case 0x0C: base = 110; break; // 20°C (1:50 default)
-              case 0x0E: base = 85;  break; // Wool (1:25 default)
-              case 0x0F: base = 70;  break; // Delicates (1:10 default)
-              case 0x10: { // Synthetics panel previews for temperature codes 0x01 to 0x06
-                constexpr int preview_minutes[] = {160, 165, 170, 175, 180, 190};
-                base = (temp >= 0x01 && temp <= 0x06) ? preview_minutes[temp - 0x01] : 175;
-                break;
+              case 0x01: // Mixed (1:00 across Cold..40°C; Rinse lvl 1 = +10; Clean+ none)
+                return 60 + (rinse == 0x02 ? 10 : 0);
+              case 0x02: { // White (Cold..90°C; Clean+ Fast=1:00, Daily=1:40, Intensive=+80 capped 3:55)
+                static constexpr int kWhite[] = {95, 105, 110, 125, 140, 155, 170, 185};
+                const int def = lookup_temp(kWhite, 8, 155);
+                if (clean == 0x02) return 60 + rinse_fast_daily();
+                if (clean == 0x03) return 100 + rinse_fast_daily();
+                if (clean == 0x04) return std::min(235, def + 80) + rinse_per_level(14);
+                return def + rinse_per_level(14);
               }
-              default:   base = 60;  break;
+              case 0x03: { // Cotton (Cold..60°C; default 40°C = 4:15; Rinse & Clean+ disabled)
+                static constexpr int kCotton[] = {225, 235, 240, 255, 270, 285};
+                return lookup_temp(kCotton, 6, 255);
+              }
+              case 0x04: { // ECO 40-60 (Cold..60°C; 40°C=4:15, 50°C=3:35, 60°C=3:50; Rinse & Clean+ disabled)
+                static constexpr int kEco[] = {225, 235, 240, 255, 215, 230};
+                return lookup_temp(kEco, 6, 230);
+              }
+              case 0x06: // Sport (1:35 across Cold..40°C; Rinse lvl 1 = +10)
+                return 95 + (rinse == 0x02 ? 10 : 0);
+              case 0x07: { // Duvet (Cold..30°C; default 30°C = 1:30; Rinse lvl 1 = +14)
+                static constexpr int kDuvet[] = {75, 85, 90};
+                return lookup_temp(kDuvet, 3, 90) + (rinse == 0x02 ? 14 : 0);
+              }
+              case 0x08: return 20; // Steam Refresh (0:20)
+              case 0x09: return 10; // Spin & Drain (0:10)
+              case 0x0A: return 55 + rinse_per_level(14); // Rinse & Spin (0:55 + 14/step)
+              case 0x0B: return 30; // Rapid 30' (0:30 across Cold..30°C)
+              case 0x0C: { // 20°C (Cold=1:40, 20°C=1:50; +14/step Rinse)
+                static constexpr int k20C[] = {100, 110};
+                return lookup_temp(k20C, 2, 110) + rinse_per_level(14);
+              }
+              case 0x0E: // Wool (1:25 across Cold..40°C; Rinse lvl 1 = +10)
+                return 85 + (rinse == 0x02 ? 10 : 0);
+              case 0x0F: { // Delicates (Cold..30°C = 1:08..1:10; Rinse disabled)
+                static constexpr int kDelicates[] = {68, 69, 70};
+                return lookup_temp(kDelicates, 3, 70);
+              }
+              case 0x10: { // Synthetics (Cold..60°C; Clean+ Fast=1:00, Daily=1:30, Intensive=-30 except 40°C table)
+                static constexpr int kSynth[] = {160, 165, 170, 175, 180, 190};
+                const int def = lookup_temp(kSynth, 6, 175);
+                if (clean == 0x02) return 60 + rinse_fast_daily();
+                if (clean == 0x03) return 90 + rinse_fast_daily();
+                if (clean == 0x04) {
+                  if (temp == 0x04 && rinse >= 0x01 && rinse <= 0x04) {
+                    static constexpr int kSynth40Intensive[] = {160, 172, 169, 181};
+                    return kSynth40Intensive[rinse - 0x01];
+                  }
+                  return (def - 30) + rinse_per_level(12);
+                }
+                return def + rinse_per_level(12);
+              }
+              default: return 60;
             }
-            // Adjust for Intensive Rinse levels (+10..25 min)
-            if (rinse == 0x02) base += 10;
-            else if (rinse == 0x03) base += 18;
-            else if (rinse == 0x04) base += 25;
-            // Adjust for Clean+ Soil Level
-            if (clean == 0x02) base -= 25; // Fast / Light soil
-            else if (clean == 0x04) base += 15; // Intensive soil
-            return base;
           };
 
           // Scan decoded byte array for valid A5 EE ... CRC16 frames

@@ -1,7 +1,5 @@
 # Whirlpool / Indesit WINDY Platform I²C Protocol Specification
 
-> **Companion Traceability & Research:** For passive ESP32 sniffer architecture, per-session validation evidence, open unknowns, and discovery next steps, see [whirlpool-windy-traceability-and-research.md](./whirlpool-windy-traceability-and-research.md).
-
 ## 1. Overview & Physical Bus Architecture
 
 This specification defines the inter-board I²C protocol used between the **User Interface (UI) board** (I²C Master, NXP/Freescale `MCF51AG96` microcontroller) and the **Main Appliance Control Unit (ACU)** (I²C Slave at 7-bit address `0x48`, Renesas `RX130` microcontroller) on Whirlpool / Indesit WINDY platform washing machines (tested on the 8 kg Inverter model `FFB 8248 BV IL`).
@@ -17,7 +15,7 @@ This specification defines the inter-board I²C protocol used between the **User
 
 | Component | Model / Platform | Part Numbers | Firmware | Bus Role |
 |---|---|---|---|---|
-| **Appliance** | Whirlpool `FFB 8248 BV IL` (8 kg Inverter) | `Ind.C. 7599 9158 7112`<br>`Prod.N. 859991587110` (12NC `859991587112`) | — | Host washing machine (matches EU Reg `1061/2010` Quick Guide `11628164EN.pdf`) |
+| **Appliance** | Whirlpool `FFB 8248 BV IL` (8 kg Inverter) | `Ind.C. 7599 9158 7112`<br>`Prod.N. 859991587110` (12NC `859991587112`) | — | Host washing machine ([Quick Guide (EN)](./reference/whirlpool-ffb-8248-bv-il-quick-guide-en.pdf) · [Product Fiche](./reference/whirlpool-ffb-8248-bv-il-product-fiche-en.pdf)) |
 | **UI Display Board** | `FRESHCARE.BDGT.AG96` (`MCF51AG96` MCU) | `Code 21027490501` / `W11022536`<br>`Bitron Code 30414496` | `FW1: 04.00.15` | I²C Master (initiates all polls & writes) |
 | **Main ACU Board** | `HeT` Inverter ACU (`Renesas RX130` + motor DSP) | `IND VAR.SUP. 21501415401`<br>`WHR Var.Sup. W11513130B` | `FW1: 8.3.13` (motor DSP)<br>`FW2: 35.01.10` (main MCU) | I²C Slave `0x48` (reports `FW2` in `Cmd 0x49 +03..+05`) |
 
@@ -259,7 +257,7 @@ Access |     W        |     W        |     W        |     W        |
 | `0x2F1A..0x2F1B` (`1A 2F 1B 2F`) | `0x02` | `A5 EE 01 3F 04 1A 2F 1B 2F 91 CF` | `2F 94` (`CRC: AF 2E`) | Progress-block pointer (`uint16 BE = 0x2F94`), located at `LookupTable[40]` (`Cmd 0x49 +10..+11` `0x2ECA + 40 * 2 = 0x2F1A`); read at boot and on every `S[3]` phase transition. |
 | `0x2F94..0x2F9F` (`94 2F 9F 2F`) | `0x0C` | `A5 EE 01 3F 04 94 2F 9F 2F 39 F1` | 12-byte progress block `P[0..11]` | Cycle-progress & completed-step bitmask block (see Figure 4-6 & Table 4-6). |
 | **`0x3194..0x3194` (`94 31 94 31`)** | `0x01` | `A5 EE 01 3F 04 94 31 94 31 4E 96` | `14` (`CRC: A6 39`) | **Stored Last Fault Code (`Fxx` direct decimal, e.g., `0x14 = 20 → F20`)** — head of the Confirmed Fault History buffer advertised by `Cmd 0x49 ID[26..27] = 31 94`. Read by UI on Autotest `S[3] = 0x04` to drive `20.06 s` `🔧 Fxx` playback. |
-| **`0x27F0..0x27F0` (`F0 27 F0 27`)** | `0x01` | `A5 EE 01 3F 04 F0 27 F0 27 99 6F` | `00` (`CRC: F4 8C`) | **Active / Companion Fault Byte** — address advertised by `Cmd 0x49 ID[28..29] = 27 F0` (sister-model static lead: 2-byte Current Active Displayed Fault `{code, subcode}`, see [Traceability §5.1](./whirlpool-windy-traceability-and-research.md#51-static-analysis-leads-sister-model-bwsa-61051-rx130--mcf51ag96); *Unverified live on `FFB 8248 BV IL`* until non-zero observed). |
+| **`0x27F0..0x27F0` (`F0 27 F0 27`)** | `0x01` | `A5 EE 01 3F 04 F0 27 F0 27 99 6F` | `00` (`CRC: F4 8C`) | **Active / Companion Fault Byte** — address advertised by `Cmd 0x49 ID[28..29] = 27 F0` (sister-model static lead: 2-byte Current Active Displayed Fault `{code, subcode}`; *Unverified live on `FFB 8248 BV IL`* until non-zero observed). |
 
 #### Figure 4-6. 12-Byte Cycle-Progress Block (`0x2F94..0x2F9F`, `P[0..11]`)
 
@@ -292,7 +290,7 @@ Field  |S15 |S14 |S13 |S12 |S11 |S10 | S9 | S8 | S7 | S6 | S5 | S4 | S3 | S2 | S
 | `0:1` (`2F94h..2F95h`) | `STEP_MASK[15:0]` | `R` | `0000h` | **Lower 16 bits of 32-bit completed-step bitmask (`uint16 BE`)**<br>Bits accumulate from LSB upward as internal ACU stages finish (e.g., `0003h → 0007h → 000Fh → ... → FFFFh`). Specific `(program, step_mask)` milestones trigger UI adaptive time jumps (both upward and downward), echoed back via `Cmd 0x20` within `~3–44 ms`. |
 | `2:3` (`2F96h..2F97h`) | `STEP_MASK[31:16]` | `R` | `0000h` | **Upper 16 bits of 32-bit completed-step bitmask (`uint16 BE`)**<br>Combined as `mask32 = (BE16(P[2..3]) << 16) | BE16(P[0..1])`. Advances into bits `16..20` during long multi-step stages such as `Mixed` post-wash FreshCare+ (`0001h → 0003h → 0007h → 0017h`). |
 | `4` (`2F98h`) | `PROG_ID` | `R` | `00h` | **Active program / mode ID** — mirrors `S[2]` (`01h` Mixed, `09h` Spin & Drain, `0Bh` Rapid 30′, `1Ch` Autotest, `1Dh` Demo Mode). Persists across power-off until the next cycle starts. |
-| `5:9` (`2F99h..2F9Dh`) | `RESERVED` | `R` | `00h` | *Unverified live on `FFB 8248 BV IL`* — always `00 00 00 00 00` across all verified captures (sister-model static lead: `P[5]` alignment pad + `P[6..9]` = `STEP_MASK[63:32]`; see [Traceability §5.1](./whirlpool-windy-traceability-and-research.md#51-static-analysis-leads-sister-model-bwsa-61051-rx130--mcf51ag96)). |
+| `5:9` (`2F99h..2F9Dh`) | `RESERVED` | `R` | `00h` | *Unverified live on `FFB 8248 BV IL`* — always `00 00 00 00 00` across all verified captures (sister-model static lead: `P[5]` alignment pad + `P[6..9]` = `STEP_MASK[63:32]`). |
 | `10:11` (`2F9Eh..2F9Fh`) | `ELAPSED_ECHO[15:0]` | `R/W` | `0000h` | **Last UI-written `Cmd 0x20` elapsed minutes (`uint16 BE`)** — echoes the value written via `Cmd 0x20`. |
 
 ---
@@ -313,7 +311,7 @@ Offset | +0  +1  +2  +3  +4  +5  +6  +7  | Notes
 0x08   | 60  00  2E  CA  89  5C  40  00  | +08..+09 = 0x6000 (Setting File base), +0A..+0B = 0x2ECA (LookupTable base), +0D = 0x5C (IMP lock)
 0x10   | 30  91  03  07  01  A7  00  00  | +10..+11 = 0x3091 (Stats ptr*), +12..+13 = 0x0307 (Backup size*), +14..+15 = 0x01A7 (423 B stats size*)
 0x18   | 00  00  31  94  27  F0  44  00  | +1A..+1B = 0x3194 (Fault History addr), +1C..+1D = 0x27F0 (Active Fault addr*)
-0x20   | 00  00  00  00  A8  00  01  00  | Trailing flags; followed by SUM8 = 0x13 (*sister-model static lead; see Traceability §5.1)
+0x20   | 00  00  00  00  A8  00  01  00  | Trailing flags; followed by SUM8 = 0x13 (*sister-model static lead)
 ```
 
 #### Table 4-7. Command `0x49` Payload Field Descriptions (`ID[0..39]`)
@@ -326,7 +324,7 @@ Offset | +0  +1  +2  +3  +4  +5  +6  +7  | Notes
 | `+08..+09` | `SETTING_BASE[15:0]` | `R` | `6000h` | **Setting-file / parameter table logical base address (`uint16 BE`)** — corroborated by boot `Cmd 0x3F` read #1 at `0x6012..0x6015` → `0x93D0..0x93D1`. |
 | `+10..+11` | `LOOKUP_TBL_ADDR[15:0]` | `R` | `2ECAh` | **Diagnostic Lookup Table base address (`uint16 BE`)** — corroborated live by `Cmd 0x3F 0x2F1A..0x2F1B → 0x2F94` (`0x2ECA + 40 * 2 = 0x2F1A`, `LookupTable[40]` = 12-byte Progress Block). |
 | `+12..+15` | `CAP_FLAGS[3:0]` | `R` | `89h 5Ch 40h 00h` | **Hardware / protocol capability flags** — `+13 = 5Ch` matches IMP fast-lock firmware (`5Ah` on standard PTC lock sister model); individual bits in `+12` and `+14..+15` remain *Unverified live*. |
-| `+16..+21` | `STATS_BACKUP_DESC[5:0]` | `R` | `30h 91h 03h 07h 01h A7h` | *Static-Analysis Lead (sister model; see [Traceability §5.1](./whirlpool-windy-traceability-and-research.md#51-static-analysis-leads-sister-model-bwsa-61051-rx130--mcf51ag96)):* `+16..+17` (`0x3091`) = Lifetime Statistics Block RAM ptr, `+18..+19` (`0x0307 = 775 B`) = Backup RAM payload size, `+20..+21` (`0x01A7 = 423 B`) = Statistics Block size. |
+| `+16..+21` | `STATS_BACKUP_DESC[5:0]` | `R` | `30h 91h 03h 07h 01h A7h` | *Static-Analysis Lead (sister model):* `+16..+17` (`0x3091`) = Lifetime Statistics Block RAM ptr, `+18..+19` (`0x0307 = 775 B`) = Backup RAM payload size, `+20..+21` (`0x01A7 = 423 B`) = Statistics Block size. |
 | `+22..+25` | `RESERVED` | `R` | `00h 00h 00h 00h` | Observed zero. |
 | `+26..+27` | `LAST_FAULT_ADDR[15:0]` | `R` | `3194h` | **ACU RAM address of Confirmed Fault History head (`uint16 BE`)** — dynamically read by the UI via `Cmd 0x3F 94 31 94 31` during Autotest `S[3] = 0x04` (sister-model static lead: 15-byte `5 × {code, subcode, count}` FIFO). |
 | `+28..+29` | `ACTIVE_FAULT_ADDR[15:0]` | `R` | `27F0h` | **ACU RAM address of Active / Companion Fault field (`uint16 BE`)** — dynamically read by the UI via `Cmd 0x3F F0 27 F0 27` immediately after `0x3194` (sister-model static lead: 2-byte Current Active Displayed Fault `{code, subcode}`; *Unverified live on `FFB 8248 BV IL`*). |
@@ -366,7 +364,7 @@ Access |    W-01h    |  W-04h / 06h / 07h    |
 > - **Verified — `h2o` (No Water Warning):** Carried in **`Cmd 0x60 S[1] bit 2`** (`0x04`, `18h → 1Ch`) alongside auto-Pause (`S[2] = 0x20`) and `5.06 s` periodic piezo beeps, with `S[4..5] = 0000h`. Gate on `!standby && S[2] != 0x00` because the ACU retains `S[1] bit 2` across post-cancel standby.
 > - **Verified — `F12` (UI–ACU Communication Fault):** Generated **locally by the UI MCU** after `~1 min` of unanswered `0x48(W)!` I²C NACK polls when the ACU is unreachable. **No `0x0C` fault byte travels on I²C**; on a passive sniffer, `F12` manifests as repeated NACKed/silent bus traffic rather than a decoded frame.
 > - **Verified — Autotest Stored Last Fault Read (Historical Only):** During Autotest `S[3] = 0x04`, the UI fetches stored fault history via **`Cmd 0x3F` from ACU RAM `0x3194`** (`1 B` direct decimal `Fxx`, e.g., `0x14 = 20 → F20`; advertised in `Cmd 0x49 ID[26..27]`) and companion byte **`0x27F0`** (`0x00`; advertised in `ID[28..29]`), lighting the red `Call Service` wrench locally on the UI without modifying `S[1]` or `S[4..5]`. Reading stored fault memory in Autotest does **not** prove live mid-cycle fault transport.
-> - **Unverified / Open — Live Mid-Cycle ACU Hard Faults (`F01–F11`, `F13–F19`, `F20`) & `Water Filter Clogged`:** Wire transport for live mid-cycle ACU faults remains **Unverified live on `FFB 8248 BV IL`** (for sister-model `RX130` static-analysis leads on `S[0] bit 6`, `S[1] bits 6/1/0`, `S[2]` Fault Cycle, and `0x27F0`, see [Traceability §5.1](./whirlpool-windy-traceability-and-research.md#51-static-analysis-leads-sister-model-bwsa-61051-rx130--mcf51ag96)). The complete 68-entry official Whirlpool Arcadia & WINDY fault table (`docs/reference/whirlpool-freshcare-windy-technical-presentation.pdf`, pp. 52–70) is included below as decoding reference (`F20` = water-intake / no-water fault sits immediately above `F19`).
+> - **Unverified / Open — Live Mid-Cycle ACU Hard Faults (`F01–F11`, `F13–F19`, `F20`) & `Water Filter Clogged`:** Wire transport for live mid-cycle ACU faults (`S[0] bit 6`, `S[1] bits 6/1/0`, `S[2]` Fault Cycle, and `0x27F0`) remains **Unverified live on `FFB 8248 BV IL`**. The complete 68-entry official Whirlpool Arcadia & WINDY fault table (`docs/reference/whirlpool-freshcare-windy-technical-presentation.pdf`, pp. 52–70) is included below as decoding reference (`F20` = water-intake / no-water fault sits immediately above `F19`).
 
 #### Table 4-9. Official Arcadia & WINDY Fault (`F01–F19`) and Hex Sub-Code Reference Table
 
@@ -502,23 +500,21 @@ sequenceDiagram
 
 ### 5.2 Nominal Program Durations Reference (`FFB 8248 BV IL`)
 
-Because the WINDY protocol transmits **elapsed minutes** (`Cmd 0x20`) rather than remaining minutes, passive decoders compute `remaining = max(1, nominal - elapsed)` from the UI's local base-duration table (default temperature, Intensive Rinse Off, Clean+ Off):
+Because the WINDY protocol transmits **elapsed minutes** (`Cmd 0x20`) rather than remaining minutes, passive decoders compute `remaining = max(1, nominal - elapsed)` from the UI's local temperature and option duration tables (`Spin` `B[1]` and `FreshCare+` `B[4]` do **not** alter program duration; `Clean+` `B[3]` affects only `White` and `Synthetics`):
 
-| Program | I²C `B[9]` | Base Duration | Minutes |
-|---|---|---|---:|
-| Mixed | `0x01` | `1:00` | `60` |
-| White | `0x02` | `2:35` | `155` |
-| Cotton | `0x03` | `4:15` | `255` |
-| ECO 40-60 | `0x04` | `3:50` | `230` |
-| Sport | `0x06` | `1:35` | `95` |
-| Duvet | `0x07` | `1:30` | `90` |
-| Steam Refresh | `0x08` | `0:20` | `20` |
-| Spin & Drain | `0x09` | `0:10` | `10` |
-| Rinse & Spin | `0x0A` | `0:55` | `55` |
-| Rapid 30′ | `0x0B` | `0:30` | `30` |
-| 20°C | `0x0C` | `1:50` | `110` |
-| Wool | `0x0E` | `1:25` | `85` |
-| Delicates | `0x0F` | `1:10` | `70` |
-| Synthetics | `0x10` | `2:55` (`40 °C`) | `175` |
-
-*(For temperature-dependent preview sweeps, per-session capture traceability, remaining open unknowns, and passive discovery next steps, see [whirlpool-windy-traceability-and-research.md](./whirlpool-windy-traceability-and-research.md).)*
+| Program | I²C `B[9]` | Base Durations by Temperature (`Cold → 90 °C`, default in bold) | Intensive Rinse (`B[2]`) & `Clean+` (`B[3]`) |
+|---|---|---|---|
+| Mixed | `0x01` | **`60`** (`1:00` across `Cold..40°C`) | Rinse **Lvl 1 = `+10`** (`Lvl 2–3` disabled); `Clean+` none |
+| White | `0x02` | `Cold=95, 20=105, 30=110, 40=125, 50=140,` **`60=155`**, `70=170, 90=185` | Off/Intensive: **`+14` / lvl**; `Clean+ Fast=60`, `Daily=100` *(both `+10/+28/+42` Rinse)*, `Intensive=+80` *(capped `235` at `60–90°C`)* |
+| Cotton | `0x03` | `Cold=225, 20=235, 30=240,` **`40=255`**, `50=270, 60=285` | Disabled (`0`) |
+| ECO 40-60 | `0x04` | `Cold=225, 20=235, 30=240, 40=255, 50=215,` **`60=230`** | Disabled (`0`) |
+| Sport | `0x06` | **`95`** (`1:35` across `Cold..40°C`) | Rinse **Lvl 1 = `+10`** (`Lvl 2–3` disabled); `Clean+` none |
+| Duvet | `0x07` | `Cold=75, 20=85,` **`30=90`** | Rinse **Lvl 1 = `+14`** (`Lvl 2–3` disabled); `Clean+` none |
+| Steam Refresh | `0x08` | **`20`** (`0:20`, no temperature selection) | Disabled (`0`) |
+| Spin & Drain | `0x09` | **`10`** (`0:10`, no temperature selection) | Disabled (`0`) |
+| Rinse & Spin | `0x0A` | **`55`** (`0:55`, no temperature selection) | Rinse **`+14` / lvl** (`+14, +28, +42`); `Clean+` none |
+| Rapid 30′ | `0x0B` | **`30`** (`0:30` across `Cold..30°C`) | Disabled (`0`) |
+| 20°C | `0x0C` | `Cold=100,` **`20=110`** | Rinse **`+14` / lvl** (`+14, +28, +42`); `Clean+` none |
+| Wool | `0x0E` | **`85`** (`1:25` across `Cold..40°C`) | Rinse **Lvl 1 = `+10`** (`Lvl 2–3` disabled); `Clean+` none |
+| Delicates | `0x0F` | `Cold=68, 20=69,` **`30=70`** | Disabled (`0`) |
+| Synthetics | `0x10` | `Cold=160, 20=165, 30=170,` **`40=175`**, `50=180, 60=190` | Off/Intensive: **`+12` / lvl**; `Clean+ Fast=60`, `Daily=90` *(both `+10/+28/+42` Rinse)*, `Intensive=-30` *(`40°C`: `160, 172, 169, 181`)* |
