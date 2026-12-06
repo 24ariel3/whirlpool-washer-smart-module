@@ -1,0 +1,22 @@
+# Song #3b: Eminem - "Without Me" (Full 4-Bar Upbeat Loop, G Minor)
+# Arrangement: 2 complete 2-bar bouncy staccato sax/synth lead cycles ("na-na-na-na-na")
+#              + crisp sustained tonic resolve on G6 (8.57 s)
+# Recommended use: Upbeat Wash Complete chime (~8.57 s)
+# Range: F6-Bb7 (1,397-3,729 Hz, 1.42 octaves), resonance-leveled via piezo_balanced
+
+name: Without Me (Long, G minor)
+bpm: 112
+time_sig: 4/4
+key: G minor
+default_dur: 16
+default_gap_ms: 35
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Cycle 1 (Bars 1-2): Full 2-bar bouncy sax/synth hook with crisp turnaround breath
+D7:16 Bb7:16 A7:16 G7:16 D7:8 R:8 D7:16 C7:16 D7:16 F7:16 D7:8 R:8 |
+D7:16 C7:16 D7:16 C7:16 Bb6:8 R:8 Bb6:16 A6:16 F6:16 G6:8 R:8. |
+# Cycle 2 (Bars 3-4): Repeat 2-bar hook landing on a crisp sustained tonic resolve (G6)
+D7:16 Bb7:16 A7:16 G7:16 D7:8 R:8 D7:16 C7:16 D7:16 F7:16 D7:8 R:8 |
+D7:16 C7:16 D7:16 C7:16 Bb6:8 R:8 Bb6:16 A6:16 F6:16 G6:4~ G6:16 |

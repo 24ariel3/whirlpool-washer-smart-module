@@ -1,0 +1,21 @@
+# Song #1a: Eminem - "The Real Slim Shady" (Short 1-Cycle Hook, C Harmonic Minor)
+# Arrangement: 1 complete 2-bar baroque harpsichord riff + crisp 1-beat tonic resolve (C7)
+# Recommended use: Wash Complete / Power On chime (~5.18 s)
+# Range: B6-C8 (1,976-4,186 Hz, 1.08 octaves), resonance-leveled via piezo_balanced
+
+name: The Real Slim Shady (Short, C minor)
+bpm: 104.1666667
+time_sig: 4/4
+key: C harmonic minor
+default_dur: 8
+default_gap_ms: 35
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Bar 1: Iconic ascending C-minor arpeggio to C8 + syncopated Ab7 pickup
+C7:8 Eb7:8 G7:8 Ab7:8 C8:8 R:4 Ab7:8 |
+# Bar 2: Syncopated G7-Ab7, baroque upper mordent (G7-Ab7-G7), descending to B6 leading tone
+G7:8 R:4 Ab7:8 G7:32 Ab7:32 G7:16 F7:8 G7:8 B6:8 |
+# Bar 3: Clean 1-beat tonic resolve on C7
+C7:4 |

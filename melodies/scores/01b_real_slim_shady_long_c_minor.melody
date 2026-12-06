@@ -1,0 +1,22 @@
+# Song #1b: Eminem - "The Real Slim Shady" (Full 2-Cycle Hook, C Harmonic Minor)
+# Arrangement: 2 complete 2-bar baroque harpsichord cycles + 2-beat tonic resolve (C7)
+# Recommended use: Easter Egg / full showcase (~10.37 s); matches firmware kRealSlimShady[33] verbatim
+# Range: B6-C8 (1,976-4,186 Hz, 1.08 octaves), resonance-leveled via piezo_balanced
+
+name: The Real Slim Shady (Long, C minor)
+bpm: 104.1666667
+time_sig: 4/4
+key: C harmonic minor
+default_dur: 8
+default_gap_ms: 35
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# 2 full cycles of the 2-bar baroque harpsichord riff
+(
+  C7:8 Eb7:8 G7:8 Ab7:8 C8:8 R:4 Ab7:8 |
+  G7:8 R:4 Ab7:8 G7:32 Ab7:32 G7:16 F7:8 G7:8 B6:8 |
+)x2
+# Bar 5: Clean 2-beat tonic resolve on C7
+C7:2 |

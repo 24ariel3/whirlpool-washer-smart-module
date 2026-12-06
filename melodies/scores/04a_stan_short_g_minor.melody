@@ -1,0 +1,21 @@
+# Song #4a: Eminem (feat. Dido) - "Stan" (Short Chorus Hook, G Minor)
+# Arrangement: Opening 2 lines ("My tea's gone cold, I'm wond'rin' why / I got out of bed at all")
+# Cross-verified against Dido "Thank You" / Eminem "Stan" sheet music & 3 independent RTTTL transcriptions
+# Harmony: Gm (beats 1-2) -> Eb (beats 3-4) -> F / Bb / F/A -> Gm (2 full bars = 6.000 s @ 80 BPM)
+# Recommended use: Error / h2o / Paused Alert (6.00 s)
+# Range: G6-Eb7 (1,568-2,489 Hz, 0.67 octaves inside G6-G7), resonance-leveled via piezo_balanced
+
+name: Stan (Short, G minor)
+bpm: 80
+time_sig: 4/4
+key: G minor
+default_dur: 8
+default_gap_ms: 24
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Bar 1 (3000 ms): "My tea's gone cold, I'm won-d'rin' why-" (Gm -> Eb with iconic b6 Eb7 on "I'm")
+G6:16 D7:8 D7:8 D7:8. Eb7:8 C7:8 Bb6:8 D7:16_ Bb6:16_ |
+# Bar 2 (3000 ms): "-y, [breath] I got out of bed at all" (F -> Bb -> F/A -> Gm tonic resolve)
+C7:8. R:16 A6:16 Bb6:8 D7:16 A6:8. D7:16 G6:4 |

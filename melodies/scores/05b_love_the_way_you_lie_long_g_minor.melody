@@ -1,0 +1,31 @@
+# Song #5b: Eminem (feat. Rihanna) - "Love the Way You Lie" (Full Chorus Hook, G Minor)
+# Arrangement: Full 4-line chorus ("Just gonna stand there and watch me burn..." through
+#   "...Well, that's alright because I love the way you lie") + studio closing tag
+#   ("I love the way you lie") resolving home to Bb6 (~15.00 s)
+# Verified studio melody (Musicnotes MN0085288; Richards MTO 23.3 Ex. 11; Duguay MTO 28.4):
+#   Key: G minor / Bb major (chords Gm - Eb - Bb - F/A), ~87 BPM, 4/4
+#   Original vocal span Bb3-D5 -> transposed +3 octaves to Bb6-D8 (1,865-4,699 Hz, 1.33 oct)
+#   so every note sits cleanly inside the 1.8-4.8 kHz SMD piezo band with 2.5 dB RMS flatness.
+
+name: Love the Way You Lie (Long, G minor)
+bpm: 87
+time_sig: 4/4
+key: G minor
+default_dur: 16
+default_gap_ms: 25
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Bar 1 (2759 ms): "Just gon-na STAND there and WATCH me burn"
+G7:16 G7:16 F7:16 D8:8. G7:8 F7:16 D8:8. G7:16 F7:8. |
+# Bar 2 (2759 ms): "[breath] Well, that's al-right, [comma] be-cause I like the way it"
+R:16 Eb7:16 Eb7:16 D7:16 D7:8 R:16 D7:16 D7:16 Eb7:16 Eb7:8 D7:16 D7:8 C7:16 |
+# Bar 3 (2759 ms): "hurts [breath] Just gon-na STAND there and"
+C7:4 R:8. G7:16 G7:16 F7:16 D8:8. G7:8 F7:16 |
+# Bar 4 (2759 ms): "HEAR me cry [breath] Well, that's al-right, [comma] be-cause"
+D8:8. G7:16 F7:8. R:16 Eb7:16 Eb7:16 D7:16 D7:8 R:16 D7:16 D7:16 |
+# Bar 5 (2759 ms): "I love the way you lie [breath] I love the way"
+Eb7:16 Eb7:8 D7:16 D7:8 C7:16 C7:8 R:8 Eb7:16 D7:8 D7:16 C7:16 |
+# Bar 6 (1207 ms tonic resolve): "you lie..." (resolves to Bb6)
+Bb6:16 Bb6:4. |

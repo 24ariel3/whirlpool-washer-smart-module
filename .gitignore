@@ -1,0 +1,16 @@
+# Local credentials and generated files
+secrets.yaml
+.esphome/
+__pycache__/
+/tmp/
+*.kicad_prl
+*-backups/
+
+# Third-party reference documents remain local (see AGENTS.md).
+/docs/reference/whirlpool-freshcare-windy-technical-presentation.pdf
+/docs/reference/whirlpool-ffb-8248-bv-il-parts-and-wiring.pdf
+/docs/reference/freescale-mcf51ag128-mcf51ag96-datasheet-rev5.pdf
+/docs/reference/whirlpool-ffb-8248-bv-ee-quick-guide-en.pdf
+/docs/reference/whirlpool-windy-strip-full-wiring-diagrams.pdf
+/firmware/dump/
+

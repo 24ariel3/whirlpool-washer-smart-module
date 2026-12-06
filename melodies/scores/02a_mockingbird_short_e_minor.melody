@@ -1,0 +1,21 @@
+# Eminem — "Mockingbird" (2004, Encore; prod. Eminem & Luis Resto)
+# Main Piano / Lullaby Intro Motif — Short Variation (Gentle / Night Wash Complete)
+# Original key: E minor (84 BPM, 4/4), strictly inside G6-A7 (1,568-3,520 Hz)
+# Structure: 2-bar opening lullaby hook (Em -> C -> D -> Em, syncopated & of 2) + gentle tonic resolve
+
+name: Mockingbird Short E Minor
+bpm: 84
+time_sig: 4/4
+key: E minor
+default_dur: 8
+default_gap_ms: 25
+articulation: normal
+duty_profile: soft_music_box
+auto_transpose: false
+
+# Bar 1: Em -> C (beat 2&) — iconic lullaby intro hook with G-A-G 16th-note turn (Gb7 = F-sharp 7)
+B6:8 G7:8 G7:8 G7:16 A7:16 G7:8 Gb7:8 Gb7:4 |
+# Bar 2: D (beat 1) -> Em (syncopated beat 2&) — soft music-box triad shimmer
+D7:4 R:8 E7:4 B6:8 G6:8 B6:8 |
+# Bar 3: Clean tonic resolve (1.5-beat lingering music-box chime)
+E7:4. |

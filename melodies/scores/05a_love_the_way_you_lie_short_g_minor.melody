@@ -1,0 +1,25 @@
+# Song #5a: Eminem (feat. Rihanna) - "Love the Way You Lie" (Short Chorus Hook, G Minor)
+# Arrangement: First 2 chorus lines ("Just gonna stand there and watch me burn /
+#   Well, that's alright because I like the way it hurts") for Wash Complete (~6.55 s)
+# Verified studio melody (Musicnotes MN0085288; Richards MTO 23.3 Ex. 11; Duguay MTO 28.4):
+#   Key: G minor / Bb major (chords Gm - Eb - Bb - F/A), ~87 BPM, 4/4
+#   Phrase 1 leaps G4/F4 -> D5 on "stand" & "watch"; Phrase 2 weaves Eb4-D4-C4 around D4
+#   Transposed +3 octaves to C7-D8 (2,093-4,699 Hz, 1.17 oct) so Phrase 2 stays well above
+#   the 1.8 kHz piezo sweet-spot floor while piezo_balanced levels D8 (25% duty) to -5.5 dB.
+
+name: Love the Way You Lie (Short, G minor)
+bpm: 87
+time_sig: 4/4
+key: G minor
+default_dur: 16
+default_gap_ms: 25
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Bar 1 (2759 ms): "Just gon-na STAND there and WATCH me burn"
+G7:16 G7:16 F7:16 D8:8. G7:8 F7:16 D8:8. G7:16 F7:8. |
+# Bar 2 (2759 ms): "[breath] Well, that's al-right, [comma] be-cause I like the way it"
+R:16 Eb7:16 Eb7:16 D7:16 D7:8 R:16 D7:16 D7:16 Eb7:16 Eb7:8 D7:16 D7:8 C7:16 |
+# Bar 3 (1034 ms ending sustain): "hurts..."
+C7:4. |

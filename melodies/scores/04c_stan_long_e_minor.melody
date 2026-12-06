@@ -1,0 +1,24 @@
+# Song #4c: Eminem (feat. Dido) - "Stan" (Full 4-Bar Chorus Loop, E Minor)
+# Arrangement: Same 4-bar chorus transposed -3 semitones into E minor (12.000 s @ 80 BPM)
+# for a softer, warmer lower-register melancholic tone
+# Cross-verified against Dido "Thank You" / Eminem "Stan" sheet music & 3 independent RTTTL transcriptions
+# Harmony: Em -> C -> D -> G -> D/F# -> Em (1.00 octave E6-E7, 1,319-2,637 Hz, piezo_balanced)
+
+name: Stan (Long, E minor)
+bpm: 80
+time_sig: 4/4
+key: E minor
+default_dur: 8
+default_gap_ms: 24
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Bar 1 (3000 ms): "My tea's gone cold, I'm won-d'rin' why-" (Em -> C with iconic b6 C7 on "I'm")
+E6:16 B6:8 B6:8 B6:8. C7:8 A6:8 G6:8 B6:16_ G6:16_ |
+# Bar 2 (3000 ms): "-y, [breath] I got out of bed at all" (D -> G -> D/F# -> Em)
+A6:8. R:16 F#6:16 G6:8 B6:16 F#6:8. B6:16 E6:8. R:16 |
+# Bar 3 (3000 ms): "The mor-ning rain, clouds up my win-" (Em -> C)
+E6:16 B6:8 B6:8 B6:8. C7:8 A6:8 G6:8 B6:8 |
+# Bar 4 (3000 ms): "-dow, [breath] and I can't see at all" (peaks at E7 on "can't")
+A6:8. R:16 G6:16 D7:8 E7:8. B6:8 A6:16 B6:8. |

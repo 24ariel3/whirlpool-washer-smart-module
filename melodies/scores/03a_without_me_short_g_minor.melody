@@ -1,0 +1,20 @@
+# Song #3a: Eminem - "Without Me" (Short 1-Cycle Hook, G Minor)
+# Arrangement: 1 complete 2-bar bouncy staccato sax/synth lead hook ("na-na-na-na-na")
+#              + crisp sustained tonic resolve on G6 (4.29 s)
+# Recommended use: Door Unlocked / Power On chime (~4.29 s)
+# Range: F6-Bb7 (1,397-3,729 Hz, 1.42 octaves), resonance-leveled via piezo_balanced
+
+name: Without Me (Short, G minor)
+bpm: 112
+time_sig: 4/4
+key: G minor
+default_dur: 16
+default_gap_ms: 35
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Bar 1: Iconic opening leap D7->Bb7->A7->G7->D7 + answering bounce D7->C7->D7->F7->D7
+D7:16 Bb7:16 A7:16 G7:16 D7:8 R:8 D7:16 C7:16 D7:16 F7:16 D7:8 R:8 |
+# Bar 2: Descending step-down D7->C7->D7->C7->Bb6 + turnaround Bb6->A6->F6->G6 crisp tonic resolve
+D7:16 C7:16 D7:16 C7:16 Bb6:8 R:8 Bb6:16 A6:16 F6:16 G6:4~ G6:16 |

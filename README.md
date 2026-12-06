@@ -6,6 +6,15 @@ By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing c
 
 ![Whirlpool FFB 8248 BV IL Front Panel](./photos/readme/01-front-panel-hero.jpg)
 
+### What You Get
+
+- **100% Local Home Assistant Control:** Toggle Power, `3 s` Cancel Cycle, Start/Pause, Temperature, Spin Speed, Intensive Rinse, Clean+, FreshCare+, `3 s` Child Key Lock, and Start Delay (including closed-loop Cancel Delay back to `Off`) — with zero cloud dependency.
+- **Custom Whirlpool Fascia Card (`v1.1.6`):** Zero-build Lovelace card mirroring the `FFB 8248 BV IL` 14-program dial, black-glass 7-segment display, live progress (`%`), sump water temperature (`°C`), and 2-step safety confirmations.
+- **Standalone Browser Web UI (`web_server` v3):** Works out of the box at `http://<washer-ip>` with 6 grouped entity views even without Home Assistant, plus live GPIO sensing on all 8 physical front-panel buttons.
+- **Actionable Alerts & Fault Decoding:** Real-time detection for wash end, door closed/locked, `h2o` (no water), timer-hold/unbalance sensing, and live `Fxx` ACU fault codes with `S[5]` sub-codes.
+- **Custom Piezo Buzzer Melodies:** Hardware-PWM (`LEDC`) melody player on `GPIO13` (pure High-Z idle) with 6 selectable tracks, plus a CLI toolkit to compile custom `.melody` / `.rtttl` / `.mid` files into C++17 tables and audition piezo-modeled `.wav` previews.
+- **Complete Open Hardware & Protocol Docs:** KiCad schematic + BOM, annotated PCB wiring walkthrough, printable SolidWorks 3D enclosure (`STL`), and documented **Whirlpool/Indesit WINDY `0x48` I²C protocol specification**.
+
 > [!CAUTION]
 > **NON-ISOLATED MAINS-REFERENCED GROUND — READ BEFORE WIRING OR FLASHING:**  
 > The Whirlpool `FFB 8248 BV IL` ACU and UI PCBs derive their low-voltage `+12.7 V` and logic rails from a **non-isolated mains-referenced supply**. The low-voltage `GND` shared by the smart module is **live relative to Earth/Neutral** depending on plug orientation.  
@@ -26,7 +35,7 @@ By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing c
 7. [Home Assistant Integration & Custom Fascia Card](#7-home-assistant-integration--custom-fascia-card)
 8. [What We Achieved & What Works Today](#8-what-we-achieved--what-works-today)
 9. [What Is Still Open / Known Limitations](#9-what-is-still-open--known-limitations)
-10. [Quick Start: Build, Validate & Flash](#10-quick-start-build-validate--flash)
+10. [Quick Start, Tools & Validation](#10-quick-start-tools--validation)
 11. [Repository Structure](#11-repository-structure)
 
 ---
@@ -68,7 +77,7 @@ flowchart LR
 
 | Component | Model / Platform | Part Numbers | Observed Firmware | Bus Role |
 |---|---|---|---|---|
-| **Washing Machine** | **Whirlpool `FFB 8248 BV IL`** (8 kg Inverter, `FreshCare+`) | `Ind.C. 7599 9158 7112`<br>`Prod.N. 859991587110` (`12NC 859991587112`) | — | Host WINDY appliance (matches EU Reg `1061/2010` Quick Guide `11628164EN.pdf`) |
+| **Washing Machine** | **Whirlpool `FFB 8248 BV IL`** (8 kg Inverter, `FreshCare+`) | `Ind.C. 7599 9158 7112`<br>`Prod.N. 859991587110` (`12NC 859991587112`) | — | Host WINDY appliance ([Quick Guide (EN)](./docs/reference/whirlpool-ffb-8248-bv-il-quick-guide-en.pdf) · [Product Fiche](./docs/reference/whirlpool-ffb-8248-bv-il-product-fiche-en.pdf)) |
 | **UI Display Board** | `FRESHCARE.BDGT.AG96` (`MCF51AG96` ColdFire V1 MCU) | `Code 21027490501` / `W11022536`<br>`Bitron Code 30414496` | `FW1: 04.00.15` | I²C Master (initiates every frame & scans buttons/dial/display) |
 | **Main ACU Board** | `HeT` Inverter ACU (`Renesas RX130` + motor DSP) | `IND VAR.SUP. 21501415401`<br>`WHR Var.Sup. W11513130B`<br>PCB `HT-PCB-249-A16006A-PC-V04` | `FW1: 8.3.13` (motor DSP)<br>`FW2: 35.01.10` (main MCU) | I²C Slave `0x48` (reports `FW2` in `Cmd 0x49`) |
 
@@ -91,7 +100,7 @@ flowchart LR
 | `Q1` | `2N3904` NPN transistor | 1 | Drives `Pin 1 Power` tap without interfering with physical press sensing |
 | `D1` | `1N4148` diode | 1 | Isolates `GPIO18` (`INPUT_PULLUP`) from `Pin 1` when driving/unpowered |
 | `J1`, `J2` | `2-pin` power + `12-pin` control headers | 1 + 1 | Removable harnesses to ACU (`+12.7 V`) and UI (`GND`, I²C, buttons, buzzer) |
-| Enclosure | Vented 2-part 3D print (`PETG`/`ABS`) | 1 | Printable CAD/STLs in [`enclosure/stl/`](./enclosure/stl/) |
+| Enclosure | Vented 2-part 3D print (`PETG`/`ABS`) | 1 | SolidWorks CAD & STLs ([base](./enclosure/stl/smart-module-enclosure-base.STL), [vented lid](./enclosure/stl/smart-module-enclosure-vented-lid.STL)) |
 
 ---
 
@@ -105,7 +114,9 @@ Full schematic files live in [`schematics/`](./schematics/whirlpool-ffb-8248-bv-
 
 ### 4.2 Annotated PCB Tap Map & ESP32 Pinout
 
-The numbers below match the yellow callouts in the UI and ACU tap diagrams ([`photos/process/index.txt`](./photos/process/index.txt)):
+![Annotated UI PCB tap map (1–11 buttons/buzzer/I2C, G GND, legacy V)](./photos/readme/04-ui-board-tap-map.jpg)
+
+Yellow callouts **`1–8`** mark button taps, **`9`** marks the piezo buzzer (`PTF4`), **`10–11`** mark passive I²C (`SCL`/`SDA`), and white **`G`** marks shared `GND` (`CN1 Pin 3`). **Ignore the yellow `V` on `CN1`:** always-on `+12.7 V–13.5 V` comes from Main ACU **`C46 '+'`** in [Step 4](#step-4--tap-always-on-127-v-c46--on-the-main-acu-board) instead.
 
 | Photo Marker | Function | Board Tap Point | Smart Module Connector | Series / Interface Network | ESP32 Pin | Firmware Mode |
 |---:|---|---|---|---|---|---|
@@ -137,14 +148,12 @@ Build the `Mini560 5V` buck stage, `R1–R13`, `Q1`, `D1`, `C1–C6`, and `J1`/`
 ![Completed ESP32 smart module perfboard](./photos/readme/02-esp32-module-perfboard.jpg)
 
 #### Step 2 — Identify UI Board Tap Points (`FRESHCARE.BDGT.AG96`)
-Remove the front plastic fascia and inspect the UI PCB (`MCF51AG96` bottom-left of the rotary encoder, SMD passive piezo buzzer bottom-left, 7-segment glass right). Map tap points `1–11` and `G` (`CN1 Pin 3`):
+Remove the front plastic fascia to expose the UI PCB (`MCF51AG96` bottom-left of the rotary encoder, SMD passive piezo buzzer bottom-left, `PTC0`/`PTC1` I²C series pads, `CN1 Pin 3` GND, and the 8 tactile/capacitive switch nodes) — see [Section 4.2](#42-annotated-pcb-tap-map--esp32-pinout) for the full numbered overlay and pinout table:
 
 ![Bare Whirlpool UI PCB front](./photos/readme/03-ui-board-bare.jpg)
 
-![Annotated UI PCB tap map (1–11, V, G)](./photos/readme/04-ui-board-tap-map.jpg)
-
 #### Step 3 — Solder UI Harness & Route into the 3D-Printed Enclosure
-Use thin Kynar/silicone wire (`30–28 AWG`) with Kapton tape strain relief on every soldered pad/test via, bundle into `J2`, and seat the perfboard into the vented 3D-printed enclosure ([`enclosure/stl/`](./enclosure/stl/)).
+Print [`smart-module-enclosure-base.STL`](./enclosure/stl/smart-module-enclosure-base.STL) and [`smart-module-enclosure-vented-lid.STL`](./enclosure/stl/smart-module-enclosure-vented-lid.STL) in `PETG` or `ABS` (recommended over PLA for warmth near the top rail; SolidWorks `.SLDPRT`/`.SLDASM` sources live in [`enclosure/`](./enclosure/)). Use thin Kynar/silicone wire (`30–28 AWG`) with Kapton tape strain relief on every soldered pad/test via, bundle into `J2`, and seat the perfboard inside the vented enclosure:
 
 ![UI PCB with Kapton-relieved tap wires](./photos/readme/05-ui-board-soldered-wires.jpg)
 
@@ -170,27 +179,15 @@ Zip-tie the vented enclosure neatly to the front upper sheet-metal rail right be
 
 ## 5. Reverse Engineering Overview & Methodology
 
-No OEM protocol documentation exists publicly for the **Whirlpool / Indesit WINDY** `0x48` I²C bus. We reverse-engineered it from scratch using three complementary methods, documented in full in:
-- [**Protocol Specification:** `docs/whirlpool-windy-i2c-protocol.md`](./docs/whirlpool-windy-i2c-protocol.md)
-- [**Traceability & Session Evidence:** `docs/whirlpool-windy-traceability-and-research.md`](./docs/whirlpool-windy-traceability-and-research.md)
+No OEM protocol documentation exists publicly for the **Whirlpool / Indesit WINDY** `0x48` I²C bus. We reverse-engineered the wire protocol from scratch and documented the verified register map in [**Protocol Specification (`docs/whirlpool-windy-i2c-protocol.md`)**](./docs/whirlpool-windy-i2c-protocol.md).
 
-### 5.1 Overcoming ESP32 Sniffer & Signal-Integrity Bugs
-Direct `GPIO_IN1_REG` logic-capture sessions uncovered three hardware/RTOS pitfalls that break standard interrupt-per-edge I²C sniffers at `47 kHz`:
-1. **Core-1 `portENTER_CRITICAL()` Stalls (`8–20+ µs`):** FreeRTOS critical sections briefly mask Level 1–3 interrupts, dropping clocks mid-byte.
-2. **ESP32 `[GPIO-3.14]` Bank Errata:** Simultaneous `GPIO34`/`GPIO35` edge interrupt clearing can drop edge latches.
-3. **`SCL` Falling-Edge Bounce:** `~23–32%` of falling `SCL` edges exhibit a `~0.16 µs` LOW dip followed by a `0.34–1.50 µs` HIGH bounce (`0` real clock pulses sit in `1.5–4.0 µs`, while `100%` of real clocks exceed `4 µs`).
+### 5.1 Passive I²C Capture Architecture
+We use a **START-triggered Core-1 IRAM Level-3 burst-polling ISR** with a continuous **`2.00 µs` (`480`-cycle) `SCL` glitch filter** (`GPIO34`/`GPIO35`, `2048`-entry atomic ring buffer) rather than per-edge GPIO interrupts. Because FreeRTOS critical sections introduce `8–20+ µs` interrupt masking, ESP32 `[GPIO-3.14]` edge-latch behavior can drop simultaneous bank edges, and `~23–32%` of falling `SCL` transitions show brief (`0.34–1.50 µs`) ringing, arming only on `START` and tight-polling `GPIO_IN1_REG` across the `~6–9 ms` transaction captures the `~47 kHz` bus with `100%` CRC-OK (`0` bad CRCs, `0` overflows even across `87-minute` `1700 W` heating and high-speed spin cycles).
 
-**Solution:** A **`START`-triggered Core-1 IRAM Level-3 burst-polling ISR**. Idle wait arms only `GPIO35 (SDA)` `LOW_LEVEL` (`GPIO34` `HIGH_LEVEL` when bus sleeps `(0,0)`); upon `START`, the ISR tight-polls `GPIO_IN1_REG` for the entire `~6–9 ms` transaction using a continuous **`2.00 µs` (`480`-cycle) `SCL` glitch filter** and pushes tokens into a `2048`-entry atomic ring buffer. Result: **`100%` CRC-OK (`0` bad CRCs, `0` overflows)** even across an `87-minute` `1700 W` heating + high-speed inverter spin cycle (`32,291 / 32,291` frames).
+### 5.2 Protocol Scope & Fault Catalog
+Registers, checksums (`ch=0x00 SUM8` vs. `ch=0x01 CRC-16/CCITT-FALSE`), and state transitions were verified using hardware bus captures paired with panel observation across complete dry/wet cycles (`50,000+` frames) and cross-checked against sister-model WINDY firmware images (`BWSA 61051` `RX130`, `XWDE 861480X` `MCF51AG96`, and `21026218901`). The specification also documents the **official Arcadia & WINDY Fault Reference (`F01–F31` + `S[5]` sub-codes)** ([§4.7](./docs/whirlpool-windy-i2c-protocol.md#47-official-arcadia--windy-fault-reference)), `Start Delay` (`35` steps `0:30–24h`), `Demo Mode` (`S[2]=0x1D`), `h2o` (`S[1] bit 2`), and **Service Autotest** (`S[2]=0x1C`, `0x3194` fault recall).
 
-### 5.2 Synchronized Video + Automated Register-Delta Auditing
-Using [`tools/camera_session/`](./tools/camera_session/README.md), we ran controlled zero-water and wet wash test sessions pairing live ESPHome SSE telemetry with RTSP camera video (`cycle.mkv`), proving every decoded byte/bit via **`before XOR after` wire deltas** synced to panel LCD icons across `50,000+` frames:
-- Full `87 min` `Mixed 40°C` wet wash (`32,291` frames, 21 `S[3]` sub-phases, `6th Sense` jumps, `4m55s` rebalance hold, FreshCare+ cycling).
-- `Start Delay` sweep (`0:30–24h` all 35 `B[5]` steps, `S[4..5]` countdown, warm-wake stale-delay quirk), `Key Lock` (`B[8]`), `3 s` Cancel Hold (`B[7]=0x03`), `Demo Mode` (`S[2]=0x1D`, `dOn` / `dOF`), live closed-tap `h2o` (`S[1] bit 2 = 0x04`), and official **Service Autotest** (`S[2]=0x1C`, `18:88` lamp test, `Cmd 0x3F 0x3194` stored Last Fault `F20`).
-
-### 5.3 Cross-Architecture Sister-Model Firmware Corroboration
-Decompiling 3 local sister-model WINDY firmware images (`BWSA 61051` Renesas `RX130` ACU `33.00.20`/`33.01.00`, `XWDE 861480X` ColdFire `MCF51AG96` UI `03.10.13`, and `21026218901` UI `03.10.14`) explained the full protocol mechanics (`ch=0x00 SUM8` vs `ch=0x01 CRC-16/CCITT-FALSE`, dynamic `Cmd 0x49` RAM pointer tables, 64-bit `STEP_MASK`, dual-MCU `0x27F0` active fault path, and additive `6th Sense` time calculation). Unverified static leads are kept clearly tagged *Unverified / Open* until observed live on `FFB 8248 BV IL`.
-
-### 5.4 Decoded I²C Command Map (Slave Address `0x48`)
+### 5.3 Decoded I²C Command Map (Slave Address `0x48`)
 
 | Node | Cmd | Req / Rsp `LEN` | Checksum | Role |
 |---|---|---|---|---|
@@ -208,10 +205,11 @@ Decompiling 3 local sister-model WINDY firmware images (`BWSA 61051` Renesas `RX
 [`firmware/washer-smart-module.yaml`](./firmware/washer-smart-module.yaml) is a self-contained **ESP-IDF** (`ESP32`) configuration designed for reliability and zero bus contention:
 
 - **Dedicated Core-1 I²C Sniffer (`on_boot` ISR + `10 ms` Ring Drain):** Captures `0x49`, `0x60`, `0x61`, `0x62`, `0x3F`, `0x20`, and `0x5F` frames with per-segment `0..8`-bit delayed-`START` recovery and dynamic `Cmd 0x49` pointer tracking (`acu_lookup_table_addr`, `acu_fault_history_addr`, `acu_active_fault_addr`).
-- **Change-Only Telemetry & Safe Button Interlock:** Polling template sensors deduplicate unchanged values before publishing (`button_busy` prevents overlapping button presses).
+- **Standalone Web UI (`web_server` v3) & Tuned Wi-Fi:** Serves a standalone local dashboard at `http://<washer-ip>` (grouped into `Cycle Status`, `Selected Options`, `Controls`, `Faults & Alerts`, `Physical Buttons (GPIO)`, and `Diagnostics & I2C`) with Wi-Fi tuned (`output_power: 14dB`, `power_save_mode: none`) for reliable operation inside the sheet-metal chassis.
+- **Bidirectional Physical Button & Buzzer GPIO Sensing:** Exposes live binary sensors (`Power Button Physical` through `Start Delay Button Physical` + `Piezo Buzzer Active`) alongside `button_busy` interlocks and change-deduplicated template telemetry, letting HA automations trigger on physical panel presses.
 - **Closed-Loop `Cancel Start Delay` (`cancel_start_delay_script`):** Safely steps `Start Delay` back to `Off` via live I²C feedback (`B[5]` / `S[2]` / `S[4..5]`), supporting both **Option 2 (Idle forward wrap keeping Temp/Spin/options)** and **Option 3 (Active/Paused downward step)** with Key Lock and stall guards.
-- **Zero-Spam `Protocol Anomaly Latch`:** Latches the first unexpected bus state (`S[0]`, `S[1] & 0x43`, unseen `S[2]`, non-Autotest fault reads, unknown `0x3F`/`0x5F`/opcodes) until cleared via `Reset I2C Diagnostics`.
-- **Non-Blocking 6-Melody Piezo Player (`play_melody_script` + `Buzzer Melody` select):** Shared `MelodyNote` player driving `LEDC` PWM on `GPIO13` across 6 pre-tuned Eminem arrangements (*The Real Slim Shady* Short/Long C minor & Long A minor; *Stan* Short/Long G minor & Long E minor), waiting if an OEM beep is active and restoring pure High-Z `GPIO_MODE_INPUT` (pulls disabled) between notes and on exit. See [`tools/piezo_melody.py`](./tools/piezo_melody.py) to author, lint, or WAV-preview custom melodies.
+- **Arcadia/WINDY Fault Decoding & `Protocol Anomaly Latch`:** Decodes live `Fault Code` (`Fxx` + `S[5]` sub-codes) and `Last Stored Fault` (`0x3194`), while latching the first unexpected bus state (`S[0]`, `S[1] & 0x43`, unseen `S[2]`, non-Autotest fault reads, unknown `0x3F`/`0x5F`/opcodes) until cleared via `Reset I2C Diagnostics`.
+- **Non-Blocking 6-Melody Piezo Player (`play_melody_script` + `Buzzer Melody` select):** Shared `MelodyNote` player driving `LEDC` PWM on `GPIO13` across 6 pre-tuned Eminem arrangements (*The Real Slim Shady* Short/Long C minor & Long A minor; *Stan* Short/Long G minor & Long E minor), waiting if an OEM beep is active and restoring pure High-Z `GPIO_MODE_INPUT` (pulls disabled) between notes and on exit. [`melodies/`](./melodies/scores/) holds **13 arranged scores across 5 songs** (plus acoustic piezo-modeled WAVs and C++17 headers), compiled via [`tools/piezo_melody.py`](./tools/piezo_melody.py).
 - **Tamper-Evident Build Identity:** `Firmware Identity` sensor embeds source YAML SHA-256 and ESP-IDF app SHA-256 via [`tools/firmware_identity.py`](./tools/firmware_identity.py).
 
 ---
@@ -238,8 +236,8 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 | **Start Delay (`35/35` steps) + Closed-Loop Cancel** | **Verified Live + Automated** | All `0:30–24h` `B[5]` steps, `S[4..5]` countdown, Option 2/3 closed-loop sweep & C++17 tests |
 | **Child Key Lock (`B[8]`), Door Closed/Locked (`S[1]` bits `3/4`)** | **Verified Live** | Verified including `~12.1 s` post-abort cooldown & unlock-gated `Cmd 0x5F 01 06` sleep |
 | **No Water (`h2o`), Demo Mode & Autotest (`F20`)** | **Verified Live** | `S[1] bit 2` `h2o`, `S[2]=0x1D` Demo (`dOn`), `S[2]=0x1C` Autotest + `0x3194` Last Fault recall |
-| **Remote Button Control & Safety Interlocks** | **Verified Live** | All 8 buttons wired with `button_busy` interlock & 2-step HA UI confirms |
-| **6-Melody Piezo Player + HA Card Selector** | **Validated (Codegen & Tests)** | Single shared `LEDC` player, High-Z restore, `130+` unit/parity/C++17 tests & ESPHome `2026.8.0` codegen *(awaiting OTA flash)* |
+| **Remote Button Control, Physical Sensors & Web UI** | **Verified Live** | All 8 buttons wired with `button_busy`, live GPIO press binary sensors, standalone `web_server` v3 & 2-step HA confirms |
+| **6-Melody Piezo Player + HA Card Selector** | **Validated (Codegen & Tests)** | Single shared `LEDC` player, High-Z restore, unit/C++17/HA card parity tests & ESPHome codegen *(awaiting OTA flash)* |
 
 ---
 
@@ -248,15 +246,28 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 - **Physical Rotary Dial Is Read-Only:** Turning between the 14 wash programs requires rotating the physical selector knob on the machine (all option buttons, Power, Start/Pause, Delay, and Lock work remotely).
 - **OEM Beeps Are Shared on `PTF4`:** Because wire `9` taps the `MCF51AG96` buzzer trace directly before its onboard base resistor, OEM button/end beeps still play (the ESP32 melody player waits for `piezo_buzzer` to go quiet before playing).
 - **Unseen Mid-Cycle Live Faults (*Unverified live on `FFB 8248 BV IL`*):**
-  - Live `S[0] bit 6` (`0x40`) + `0x27F0` active fault codes (`F01–F19`, `F05` Water Filter Clogged) are **dual-MCU static-verified** and wired with `Protocol Anomaly Latch` + `Unverified Alert Flag`, awaiting first natural live occurrence.
-  - **`S[1] bit 1` (`0x02`, Door Open / Lock Warning):** Identified via static disassembly; needs a 5-second dry door-ajar test (`run_flow_a1.py --only-door-ajar`) to verify live on `FFB 8248 BV IL`.
+  - Live `S[0] bit 6` (`0x40`) + `0x27F0` active fault codes (`F01–F19`, `F05` Water Filter Clogged) are wired into `Fault Code`, `Protocol Anomaly Latch`, and `Unverified Alert Flag`, awaiting first natural live occurrence.
+  - **`S[1] bit 1` (`0x02`, Door Open / Lock Warning):** Needs a 5-second dry door-ajar test to observe live on `FFB 8248 BV IL`.
   - **`S[1] bit 0` (`0x01`, Reduced Spin)** and **`S[1] bit 6` (`0x40`, Safety Recovery):** Never observed non-zero live yet (`Unverified Alert Flag` watches bitmask `0x43`).
-- **Remaining Program Time Tables & Sub-Phases:** `Flow A1` ([`run_flow_a1.py`](./tools/camera_session/run_flow_a1.py)) sweep across all 14 programs × 5 options will populate exact `compute_nominal_minutes()` Spin/FreshCare+ deltas and `White 90°C` `B[6]` remapping; `S[3]` sub-phase ladders beyond `Mixed`, `Spin & Drain`, `Rinse & Spin`, `Autotest`, and `Demo` remain to be logged.
+- **Remaining Program Time Tables & Sub-Phases:** Systematic sweeps across all 14 programs × 5 options remain to fill in remaining `compute_nominal_minutes()` Spin/FreshCare+ deltas, `White 90°C` `B[6]` remapping, and `S[3]` sub-phase ladders beyond `Mixed`, `Spin & Drain`, `Rinse & Spin`, `Autotest`, and `Demo`.
 - **Optional Next Features:** Automatic event-triggered jingles (e.g., Wash Complete / Door Unlock), and `LookupTable[53]` (`6th Sense` load-sensing struct) live decode once observed on `Cmd 0x3F`.
 
 ---
 
-## 10. Quick Start: Build, Validate & Flash
+## 10. Quick Start, Tools & Validation
+
+### 10.1 Included Companion Tools (`tools/`)
+
+| Tool | Purpose |
+|---|---|
+| [`tools/firmware_identity.py`](./tools/firmware_identity.py) | Stamps source YAML SHA-256 into OTA build manifests (`prepare`) and verifies flashed source/app SHA-256 over HTTP (`verify`) |
+| [`tools/piezo_melody.py`](./tools/piezo_melody.py) | Compiles `.melody` DSL, `.json`, `.rtttl`, and `.mid` (MIDI) files (`build`, `rtttl`, `inspect-yaml`, `inspect-midi`, `bundle`) into C++17 `kMelodyCatalog[]` tables, lints ~4 kHz piezo notes, and renders piezo-modeled `.wav` previews |
+| [`tools/test_firmware_identity.py`](./tools/test_firmware_identity.py) | Tests YAML SHA-256 stamping and HTTP OTA verification helpers |
+| [`tools/test_piezo_melody.py`](./tools/test_piezo_melody.py) | Tests melody parser, MIDI/RTTTL conversion, piezo linter, C++17 codegen, and WAV export |
+| [`tools/test_ha_panel_parity.py`](./tools/test_ha_panel_parity.py) | Validates Home Assistant card (`whirlpool-washer-panel-card.js`) & `preview.html` parity with firmware entities and options |
+| [`tools/test_schematic_parity.py`](./tools/test_schematic_parity.py) | Checks firmware GPIO extraction, KiCad BOM CSV, and `kicad-cli` schematic netlist/ERC parity *(requires `kicad-cli` + synced symbol libraries)* |
+
+### 10.2 Build, Flash & Test Steps
 
 1. **Create secrets (never commit `secrets.yaml`):**
    Copy [`firmware/secrets.example.yaml`](./firmware/secrets.example.yaml) to `firmware/secrets.yaml` and fill in your Wi-Fi SSID/password, OTA password, fallback AP password, and a random 32-byte Base64 API encryption key.
@@ -278,13 +289,12 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 4. **Install Home Assistant Card:**
    Copy [`homeassistant/whirlpool-washer-panel-card.js`](./homeassistant/whirlpool-washer-panel-card.js) to `/config/www/whirlpool-washer-panel-card.js` and add Lovelace Resource `/local/whirlpool-washer-panel-card.js?v=1.1.6` (`JavaScript Module`). See [`homeassistant/dashboard-example.yaml`](./homeassistant/dashboard-example.yaml).
 
-5. **Run Local Validation & Tests (`ESPHome 2026.8.0` + `g++ -std=c++17` + Node):**
+5. **Run Local Validation & Tests (PowerShell):**
    ```powershell
    esphome config firmware/washer-smart-module.yaml; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    python -m unittest discover -s tools -p "test_firmware_identity.py"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
    python -m unittest discover -s tools -p "test_piezo_melody.py"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-   python -m unittest discover -s tools -p "test_ha_panel_parity.py"; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-   python -m unittest discover -s tools/camera_session -p "test_*.py"
+   python -m unittest discover -s tools -p "test_ha_panel_parity.py"
    ```
 
 ---
@@ -294,13 +304,12 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 ```text
 .
 ├── docs/
-│   ├── whirlpool-windy-i2c-protocol.md            # Verified wire-level WINDY I2C specification
-│   ├── whirlpool-windy-traceability-and-research.md # Session evidence, sniffer design, unknowns & roadmap
-│   └── reference/                                 # Manuals & UI board quick reference
-├── enclosure/                                     # SolidWorks CAD parts/assembly + printable STL exports
+│   ├── whirlpool-windy-i2c-protocol.md            # Verified wire-level WINDY I2C & fault specification
+│   └── reference/                                 # Appliance Quick Guide, Product Fiche & wiring docs
+├── enclosure/                                     # SolidWorks CAD (.SLDPRT/.SLDASM) + printable STL exports
 │   └── stl/
 ├── firmware/
-│   ├── washer-smart-module.yaml                   # ESPHome ESP-IDF firmware (ISR sniffer, buttons, LEDC melody player)
+│   ├── washer-smart-module.yaml                   # ESPHome ESP-IDF firmware (ISR sniffer, buttons, web UI, LEDC melody player)
 │   └── secrets.example.yaml                       # Credentials template
 ├── homeassistant/
 │   ├── whirlpool-washer-panel-card.js             # Custom Lovelace card (Zero-dependency ES module + SVG fascia)
@@ -308,13 +317,12 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 │   ├── dashboard-example.yaml                     # Lovelace YAML card snippets
 │   ├── anomaly-automation-example.yaml            # Passive Protocol Anomaly Latch notification automation
 │   └── README.md                                  # Card install, config options & HA safety automations
-├── melodies/                                      # Auditioned .melody scores, piezo/raw WAVs & C++17 tables
+├── melodies/                                      # 13 arranged .melody scores (5 songs), piezo/raw WAVs & C++17 tables
 ├── photos/
 │   └── readme/                                    # Web-sized build & annotated PCB tap walkthrough images
 ├── schematics/                                    # KiCad 10 schematic, JPEG export & BOM CSV
 └── tools/
     ├── firmware_identity.py                       # Stamped YAML builder & OTA SHA-256 verification
     ├── piezo_melody.py                            # DSL / RTTTL / MIDI -> LEDC C++17 & piezo-modeled WAV toolkit
-    ├── camera_session/                            # Synchronized RTSP video + ESPHome SSE automated discovery runners
-    └── test_*.py                                  # Unit, schematic/HA parity & native C++17 ISR/lambda tests
+    └── test_*.py                                  # Identity, melody, HA panel parity & KiCad schematic parity tests
 ```

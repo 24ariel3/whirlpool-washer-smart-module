@@ -1,0 +1,22 @@
+# Song #3c: Eminem - "Without Me" (Full 4-Bar Upbeat Loop, A Minor)
+# Arrangement: Transposed +2 semitones into A minor for extra cross-room piezo punch (~8.57 s)
+#              2 complete 2-bar bouncy staccato sax/synth lead cycles + crisp tonic resolve (A6)
+# Recommended use: High-projection Wash Complete chime (~8.57 s)
+# Range: G6-C8 (1,568-4,186 Hz, 1.42 octaves), resonance-leveled via piezo_balanced
+
+name: Without Me (Long, A minor)
+bpm: 112
+time_sig: 4/4
+key: A minor
+default_dur: 16
+default_gap_ms: 35
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# Cycle 1 (Bars 1-2): Full 2-bar bouncy sax/synth hook in A minor (+2 semitones)
+E7:16 C8:16 B7:16 A7:16 E7:8 R:8 E7:16 D7:16 E7:16 G7:16 E7:8 R:8 |
+E7:16 D7:16 E7:16 D7:16 C7:8 R:8 C7:16 B6:16 G6:16 A6:8 R:8. |
+# Cycle 2 (Bars 3-4): Repeat 2-bar hook landing on a crisp sustained tonic resolve (A6)
+E7:16 C8:16 B7:16 A7:16 E7:8 R:8 E7:16 D7:16 E7:16 G7:16 E7:8 R:8 |
+E7:16 D7:16 E7:16 D7:16 C7:8 R:8 C7:16 B6:16 G6:16 A6:4~ A6:16 |

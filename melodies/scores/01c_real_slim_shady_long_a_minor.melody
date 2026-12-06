@@ -1,0 +1,23 @@
+# Song #1c: Eminem - "The Real Slim Shady" (Full 2-Cycle Hook, A Harmonic Minor)
+# Arrangement: Transposed -3 semitones (A harmonic minor) for a smoother, warmer 2-cycle loop
+# staying completely below the ~4 kHz SMD piezo resonance peak (~10.37 s)
+# Range: G#6-A7 (1,661-3,520 Hz, 1.08 octaves), leveled via piezo_balanced
+
+name: The Real Slim Shady (Long, A minor)
+bpm: 104.1666667
+time_sig: 4/4
+key: A harmonic minor
+default_dur: 8
+default_gap_ms: 35
+articulation: staccato
+duty_profile: piezo_balanced
+auto_transpose: false
+
+# 2 full cycles of the 2-bar baroque harpsichord riff in A harmonic minor (-3 semitones)
+# Note: leading tone G#6 (1,661 Hz) is written as enharmonic Ab6 because '#' starts a comment in .melody
+(
+  A6:8 C7:8 E7:8 F7:8 A7:8 R:4 F7:8 |
+  E7:8 R:4 F7:8 E7:32 F7:32 E7:16 D7:8 E7:8 Ab6:8 |
+)x2
+# Bar 5: Clean 2-beat tonic resolve on A6
+A6:2 |
