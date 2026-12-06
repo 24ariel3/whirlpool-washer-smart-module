@@ -10,6 +10,7 @@ esphome:
   includes:
     - <algorithm>
     - <driver/gpio.h>
+    - <driver/ledc.h>
     - <esp_cpu.h>
     - <esp_timer.h>
     - <soc/gpio_struct.h>
@@ -829,6 +830,68 @@ globals:
     restore_value: no
     initial_value: 'false'
   - id: freshcare_entered
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  # Closed-loop Cancel Start Delay state (Option 2 Idle sweep + Option 3 Active/Paused step-down)
+  - id: delay_cancel_mode
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: delay_cancel_steps
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: delay_cancel_stalls
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: delay_cancel_prev_b5
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: delay_cancel_prev_min
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: delay_cancel_wait_ticks
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  # Non-blocking GPIO13 LEDC Piezo Melody Player state
+  - id: melody_playing
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: melody_stop_requested
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: melody_active_idx
+    type: uint8_t
+    restore_value: no
+    initial_value: '1'
+  - id: melody_step_idx
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: melody_step_count
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: melody_step_dur_ms
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: melody_step_gap_ms
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: melody_wait_ticks
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: melody_ledc_active
     type: bool
     restore_value: no
     initial_value: 'false'
@@ -2863,6 +2926,331 @@ output:
       inverted: true
 
 # ==============================================================================
+# 4B. CLOSED-LOOP CANCEL START DELAY SCRIPT (Option 2 Idle + Option 3 Active/Paused)
+# ==============================================================================
+script:
+  - id: cancel_start_delay_script
+    mode: single
+    then:
+      - lambda: |-
+          id(delay_cancel_mode) = 0;
+          id(delay_cancel_steps) = 0;
+          id(delay_cancel_stalls) = 0;
+          if (id(button_busy)) {
+            ESP_LOGW("delay_cancel", "Ignored: button_busy already active");
+            return;
+          }
+          if (!id(reg60_valid) || !id(reg62_valid) || id(reg62_b10) != 0x02) {
+            ESP_LOGW("delay_cancel", "Ignored: washer not powered ON / I2C inactive");
+            return;
+          }
+          if (id(reg62_b8) == 0x02) {
+            ESP_LOGW("delay_cancel", "Ignored: Key Lock is ON (B[8]=0x02)");
+            return;
+          }
+          const uint16_t delay_min = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+          if (id(reg60_s2) == 0x00 && id(reg62_b5) > 0x01) {
+            id(delay_cancel_mode) = 1;  // Option 2: Idle forward wrap sweep -> stays safely in Idle
+          } else if (id(reg60_s2) == 0x1E && (id(reg62_b5) > 0x01 || delay_min > 0)) {
+            id(delay_cancel_mode) = 2;  // Option 3: Active Start Delay downward step -> starts wash
+          } else if (id(reg60_s2) == 0x20 && !id(was_running) && (id(reg62_b5) > 0x01 || delay_min > 0)) {
+            id(delay_cancel_mode) = 3;  // Option 3: Paused Start Delay downward step -> clears delay
+          } else {
+            ESP_LOGI("delay_cancel", "No-op: Start Delay already Off or unsupported state (S2=0x%02X, B5=0x%02X, min=%u)",
+                     static_cast<unsigned>(id(reg60_s2)),
+                     static_cast<unsigned>(id(reg62_b5)),
+                     static_cast<unsigned>(delay_min));
+            return;
+          }
+          id(button_busy) = true;
+          ESP_LOGI("delay_cancel", "Started mode=%u (S2=0x%02X, B5=0x%02X, min=%u)",
+                   static_cast<unsigned>(id(delay_cancel_mode)),
+                   static_cast<unsigned>(id(reg60_s2)),
+                   static_cast<unsigned>(id(reg62_b5)),
+                   static_cast<unsigned>(delay_min));
+      - while:
+          condition:
+            lambda: |-
+              if (id(delay_cancel_mode) == 0) return false;
+              if (!id(reg60_valid) || !id(reg62_valid) || id(reg62_b10) != 0x02) return false;
+              if (id(reg62_b8) == 0x02) return false;
+              if (id(delay_cancel_steps) >= 36 || id(delay_cancel_stalls) >= 3) return false;
+              const uint16_t delay_min = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+              if (id(delay_cancel_mode) == 1) {
+                return id(reg60_s2) == 0x00 && id(reg62_b5) > 0x01;
+              }
+              if (id(delay_cancel_mode) == 2) {
+                return id(reg60_s2) == 0x1E && (id(reg62_b5) > 0x01 || delay_min > 0);
+              }
+              if (id(delay_cancel_mode) == 3) {
+                return id(reg60_s2) == 0x20 && !id(was_running) && (id(reg62_b5) > 0x01 || delay_min > 0);
+              }
+              return false;
+          then:
+            - lambda: |-
+                id(delay_cancel_prev_b5) = id(reg62_b5);
+                id(delay_cancel_prev_min) = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+                id(delay_cancel_wait_ticks) = 0;
+            - output.turn_on: out_start_delay
+            - delay: 180ms
+            - output.turn_off: out_start_delay
+            - delay: 150ms
+            - while:
+                condition:
+                  lambda: |-
+                    if (id(delay_cancel_wait_ticks) >= 5) return false;
+                    if (!id(reg60_valid) || !id(reg62_valid) || id(reg62_b10) != 0x02 || id(reg62_b8) == 0x02) return false;
+                    const uint16_t cur_min = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+                    if (id(reg62_b5) != id(delay_cancel_prev_b5) || cur_min != id(delay_cancel_prev_min)) return false;
+                    if (id(delay_cancel_mode) == 1 && id(reg60_s2) != 0x00) return false;
+                    if (id(delay_cancel_mode) == 2 && id(reg60_s2) != 0x1E) return false;
+                    if (id(delay_cancel_mode) == 3 && id(reg60_s2) != 0x20) return false;
+                    return true;
+                then:
+                  - delay: 50ms
+                  - lambda: 'id(delay_cancel_wait_ticks)++;'
+            - lambda: |-
+                id(delay_cancel_steps)++;
+                const uint16_t cur_min = (static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5);
+                const bool progressed =
+                    (id(reg62_b5) != id(delay_cancel_prev_b5)) ||
+                    (cur_min != id(delay_cancel_prev_min)) ||
+                    (id(delay_cancel_mode) == 2 && id(reg60_s2) != 0x1E);
+                if (progressed) {
+                  id(delay_cancel_stalls) = 0;
+                } else {
+                  id(delay_cancel_stalls)++;
+                }
+      - if:
+          condition:
+            lambda: 'return id(delay_cancel_mode) != 0;'
+          then:
+            - output.turn_off: out_start_delay
+            - lambda: |-
+                ESP_LOGI("delay_cancel", "Finished mode=%u steps=%u stalls=%u (S2=0x%02X, B5=0x%02X, min=%u)",
+                         static_cast<unsigned>(id(delay_cancel_mode)),
+                         static_cast<unsigned>(id(delay_cancel_steps)),
+                         static_cast<unsigned>(id(delay_cancel_stalls)),
+                         static_cast<unsigned>(id(reg60_s2)),
+                         static_cast<unsigned>(id(reg62_b5)),
+                         static_cast<unsigned>((static_cast<uint16_t>(id(reg60_s4)) << 8) | id(reg60_s5)));
+                id(delay_cancel_mode) = 0;
+                id(button_busy) = false;
+
+# ==============================================================================
+# 4C. NON-BLOCKING GPIO13 LEDC PIEZO MELODY PLAYER (6-Song Catalog)
+# ==============================================================================
+  - id: play_melody_script
+    mode: single
+    parameters:
+      melody_idx: int
+    then:
+      - lambda: |-
+          id(melody_playing) = true;
+          id(melody_stop_requested) = false;
+          id(melody_active_idx) = (melody_idx >= 0 && melody_idx < 6) ? static_cast<uint8_t>(melody_idx) : 1u;
+          id(melody_step_idx) = 0;
+          id(melody_step_count) = 1;  // Updated from kMelodyCatalog[melody_active_idx] on step 0
+          id(melody_step_dur_ms) = 0;
+          id(melody_step_gap_ms) = 0;
+          id(melody_wait_ticks) = 0;
+          id(melody_ledc_active) = false;
+          ESP_LOGI("melody", "Starting buzzer melody index %u", static_cast<unsigned>(id(melody_active_idx)));
+      # Wait briefly if the washer UI itself is currently beeping so the two MCUs never collide on PTF4
+      - while:
+          condition:
+            lambda: |-
+              return !id(melody_stop_requested) && id(piezo_buzzer).state && id(melody_wait_ticks) < 12;
+          then:
+            - delay: 50ms
+            - lambda: 'id(melody_wait_ticks)++;'
+      - while:
+          condition:
+            lambda: |-
+              return !id(melody_stop_requested) && id(melody_step_idx) < id(melody_step_count);
+          then:
+            - lambda: |-
+                struct MelodyNote {
+                  uint16_t freq_hz;   // 0 = pure rest
+                  uint16_t dur_ms;    // tone-on duration in ms (or rest duration if freq_hz == 0)
+                  uint16_t gap_ms;    // staccato silence after note (15-35 ms for clean note separation)
+                  uint8_t duty_pct;   // 0-50 (50 = max loudness; 25-38 = peak-balanced near 3.5-4.2 kHz)
+                };
+                struct MelodyEntry {
+                  const char *name;
+                  const MelodyNote *notes;
+                  uint16_t count;
+                };
+
+                // 0: The Real Slim Shady (Short, C minor) — 104.17 BPM, 17 steps, 5184 ms, 1976-4186 Hz
+                static constexpr MelodyNote kTheRealSlimShadyShortCMinor[17] = {
+                  {2093,  253, 35, 50}, {2489,  253, 35, 50}, {3136,  253, 35, 38}, {3322,  253, 35, 35},
+                  {4186,  253, 35, 25}, {   0,  576,  0,  0}, {3322,  253, 35, 35}, {3136,  253, 35, 38},
+                  {   0,  576,  0,  0}, {3322,  253, 35, 35}, {3136,   52, 20, 38}, {3322,   52, 20, 35},
+                  {3136,  120, 24, 38}, {2794,  253, 35, 45}, {3136,  253, 35, 38}, {1976,  253, 35, 50},
+                  {2093,  541, 35, 50},
+                };
+                // 1: The Real Slim Shady (Long, C minor) — 104.17 BPM, 33 steps, 10368 ms, 1976-4186 Hz
+                static constexpr MelodyNote kTheRealSlimShadyLongCMinor[33] = {
+                  {2093,  253, 35, 50}, {2489,  253, 35, 50}, {3136,  253, 35, 38}, {3322,  253, 35, 35},
+                  {4186,  253, 35, 25}, {   0,  576,  0,  0}, {3322,  253, 35, 35}, {3136,  253, 35, 38},
+                  {   0,  576,  0,  0}, {3322,  253, 35, 35}, {3136,   52, 20, 38}, {3322,   52, 20, 35},
+                  {3136,  120, 24, 38}, {2794,  253, 35, 45}, {3136,  253, 35, 38}, {1976,  253, 35, 50},
+                  {2093,  253, 35, 50}, {2489,  253, 35, 50}, {3136,  253, 35, 38}, {3322,  253, 35, 35},
+                  {4186,  253, 35, 25}, {   0,  576,  0,  0}, {3322,  253, 35, 35}, {3136,  253, 35, 38},
+                  {   0,  576,  0,  0}, {3322,  253, 35, 35}, {3136,   52, 20, 38}, {3322,   52, 20, 35},
+                  {3136,  120, 24, 38}, {2794,  253, 35, 45}, {3136,  253, 35, 38}, {1976,  253, 35, 50},
+                  {2093, 1117, 35, 50},
+                };
+                // 2: The Real Slim Shady (Long, A minor) — 104.17 BPM, 33 steps, 10368 ms, 1661-3520 Hz
+                static constexpr MelodyNote kTheRealSlimShadyLongAMinor[33] = {
+                  {1760,  253, 35, 50}, {2093,  253, 35, 50}, {2637,  253, 35, 45}, {2794,  253, 35, 45},
+                  {3520,  253, 35, 35}, {   0,  576,  0,  0}, {2794,  253, 35, 45}, {2637,  253, 35, 45},
+                  {   0,  576,  0,  0}, {2794,  253, 35, 45}, {2637,   52, 20, 45}, {2794,   52, 20, 45},
+                  {2637,  120, 24, 45}, {2349,  253, 35, 50}, {2637,  253, 35, 45}, {1661,  253, 35, 50},
+                  {1760,  253, 35, 50}, {2093,  253, 35, 50}, {2637,  253, 35, 45}, {2794,  253, 35, 45},
+                  {3520,  253, 35, 35}, {   0,  576,  0,  0}, {2794,  253, 35, 45}, {2637,  253, 35, 45},
+                  {   0,  576,  0,  0}, {2794,  253, 35, 45}, {2637,   52, 20, 45}, {2794,   52, 20, 45},
+                  {2637,  120, 24, 45}, {2349,  253, 35, 50}, {2637,  253, 35, 45}, {1661,  253, 35, 50},
+                  {1760, 1117, 35, 50},
+                };
+                // 3: Stan (Short, G minor) — 80.00 BPM, 17 steps, 6000 ms, 1568-2489 Hz
+                static constexpr MelodyNote kStanShortGMinor[17] = {
+                  {1568,  164, 24, 50}, {2349,  350, 24, 50}, {2349,  352, 24, 50}, {2349,  538, 24, 50},
+                  {2489,  351, 24, 50}, {2093,  351, 24, 50}, {1865,  351, 24, 50}, {2349,  172, 15, 50},
+                  {1865,  173, 15, 50}, {2093,  538, 24, 50}, {   0,  188,  0,  0}, {1760,  164, 24, 50},
+                  {1865,  350, 24, 50}, {2349,  164, 24, 50}, {1760,  538, 24, 50}, {2349,  164, 24, 50},
+                  {1568,  726, 24, 50},
+                };
+                // 4: Stan (Long, G minor) — 80.00 BPM, 34 steps, 12000 ms, 1568-3136 Hz
+                static constexpr MelodyNote kStanLongGMinor[34] = {
+                  {1568,  164, 24, 50}, {2349,  350, 24, 50}, {2349,  352, 24, 50}, {2349,  538, 24, 50},
+                  {2489,  351, 24, 50}, {2093,  351, 24, 50}, {1865,  351, 24, 50}, {2349,  172, 15, 50},
+                  {1865,  173, 15, 50}, {2093,  538, 24, 50}, {   0,  188,  0,  0}, {1760,  164, 24, 50},
+                  {1865,  350, 24, 50}, {2349,  164, 24, 50}, {1760,  538, 24, 50}, {2349,  164, 24, 50},
+                  {1568,  538, 24, 50}, {   0,  188,  0,  0}, {1568,  164, 24, 50}, {2349,  350, 24, 50},
+                  {2349,  352, 24, 50}, {2349,  538, 24, 50}, {2489,  351, 24, 50}, {2093,  351, 24, 50},
+                  {1865,  351, 24, 50}, {2349,  351, 24, 50}, {2093,  538, 24, 50}, {   0,  188,  0,  0},
+                  {1865,  164, 24, 50}, {2794,  350, 24, 45}, {3136,  539, 24, 38}, {2349,  351, 24, 50},
+                  {2093,  164, 24, 50}, {2349,  538, 24, 50},
+                };
+                // 5: Stan (Long, E minor) — 80.00 BPM, 34 steps, 12000 ms, 1319-2637 Hz
+                static constexpr MelodyNote kStanLongEMinor[34] = {
+                  {1319,  164, 24, 50}, {1976,  350, 24, 50}, {1976,  352, 24, 50}, {1976,  538, 24, 50},
+                  {2093,  351, 24, 50}, {1760,  351, 24, 50}, {1568,  351, 24, 50}, {1976,  172, 15, 50},
+                  {1568,  173, 15, 50}, {1760,  538, 24, 50}, {   0,  188,  0,  0}, {1480,  164, 24, 50},
+                  {1568,  350, 24, 50}, {1976,  164, 24, 50}, {1480,  538, 24, 50}, {1976,  164, 24, 50},
+                  {1319,  538, 24, 50}, {   0,  188,  0,  0}, {1319,  164, 24, 50}, {1976,  350, 24, 50},
+                  {1976,  352, 24, 50}, {1976,  538, 24, 50}, {2093,  351, 24, 50}, {1760,  351, 24, 50},
+                  {1568,  351, 24, 50}, {1976,  351, 24, 50}, {1760,  538, 24, 50}, {   0,  188,  0,  0},
+                  {1568,  164, 24, 50}, {2349,  350, 24, 50}, {2637,  539, 24, 45}, {1976,  351, 24, 50},
+                  {1760,  164, 24, 50}, {1976,  538, 24, 50},
+                };
+                static constexpr MelodyEntry kMelodyCatalog[6] = {
+                  {"The Real Slim Shady (Short, C minor)", kTheRealSlimShadyShortCMinor, 17},
+                  {"The Real Slim Shady (Long, C minor)",  kTheRealSlimShadyLongCMinor,  33},
+                  {"The Real Slim Shady (Long, A minor)",  kTheRealSlimShadyLongAMinor,  33},
+                  {"Stan (Short, G minor)",                kStanShortGMinor,             17},
+                  {"Stan (Long, G minor)",                 kStanLongGMinor,              34},
+                  {"Stan (Long, E minor)",                 kStanLongEMinor,              34},
+                };
+
+                // Single shared LEDC note player taking a MelodyNote as input
+                auto play_melody_note = [&](const MelodyNote &note) {
+                  id(melody_step_dur_ms) = note.dur_ms;
+                  id(melody_step_gap_ms) = note.gap_ms;
+                  if (note.freq_hz > 0 && note.duty_pct > 0) {
+                    ledc_timer_config_t timer_cfg = {};
+                    timer_cfg.speed_mode = LEDC_LOW_SPEED_MODE;
+                    timer_cfg.duty_resolution = LEDC_TIMER_10_BIT;
+                    timer_cfg.timer_num = LEDC_TIMER_0;
+                    timer_cfg.freq_hz = note.freq_hz;
+                    timer_cfg.clk_cfg = LEDC_AUTO_CLK;
+                    ledc_timer_config(&timer_cfg);
+
+                    ledc_channel_config_t ch_cfg = {};
+                    ch_cfg.gpio_num = GPIO_NUM_13;
+                    ch_cfg.speed_mode = LEDC_LOW_SPEED_MODE;
+                    ch_cfg.channel = LEDC_CHANNEL_0;
+                    ch_cfg.intr_type = LEDC_INTR_DISABLE;
+                    ch_cfg.timer_sel = LEDC_TIMER_0;
+                    ch_cfg.duty = (1024u * static_cast<uint32_t>(note.duty_pct)) / 100u;
+                    ch_cfg.hpoint = 0;
+                    ledc_channel_config(&ch_cfg);
+                    id(melody_ledc_active) = true;
+                  }
+                };
+
+                const MelodyEntry &entry = kMelodyCatalog[id(melody_active_idx) < 6 ? id(melody_active_idx) : 1];
+                id(melody_step_count) = entry.count;
+                if (id(melody_step_idx) == 0) {
+                  ESP_LOGI("melody", "Playing '%s' (%u steps)", entry.name, static_cast<unsigned>(entry.count));
+                }
+                if (id(melody_step_idx) < entry.count) {
+                  play_melody_note(entry.notes[id(melody_step_idx)]);
+                }
+            - delay: !lambda "return static_cast<uint32_t>(id(melody_step_dur_ms));"
+            - lambda: |-
+                // Release GPIO13 back to pure High-Z input during staccato gap
+                if (id(melody_ledc_active)) {
+                  ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+                  gpio_reset_pin(GPIO_NUM_13);
+                  gpio_config_t io_conf = {};
+                  io_conf.pin_bit_mask = (1ULL << GPIO_NUM_13);
+                  io_conf.mode = GPIO_MODE_INPUT;
+                  io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+                  io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+                  io_conf.intr_type = GPIO_INTR_DISABLE;
+                  gpio_config(&io_conf);
+                  id(melody_ledc_active) = false;
+                }
+            - if:
+                condition:
+                  lambda: 'return id(melody_step_gap_ms) > 0 && !id(melody_stop_requested);'
+                then:
+                  - delay: !lambda "return static_cast<uint32_t>(id(melody_step_gap_ms));"
+            - lambda: 'id(melody_step_idx)++;'
+      - lambda: |-
+          // Guaranteed cleanup: detach LEDC (if started) and return GPIO13 to pure High-Z input (no pulls)
+          if (id(melody_ledc_active)) {
+            ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
+            gpio_reset_pin(GPIO_NUM_13);
+            gpio_config_t io_conf = {};
+            io_conf.pin_bit_mask = (1ULL << GPIO_NUM_13);
+            io_conf.mode = GPIO_MODE_INPUT;
+            io_conf.pull_up_en = GPIO_PULLUP_DISABLE;
+            io_conf.pull_down_en = GPIO_PULLDOWN_DISABLE;
+            io_conf.intr_type = GPIO_INTR_DISABLE;
+            gpio_config(&io_conf);
+            id(melody_ledc_active) = false;
+          }
+          ESP_LOGI("melody", "Finished melody idx=%u (steps=%u, stopped=%u)",
+                   static_cast<unsigned>(id(melody_active_idx)),
+                   static_cast<unsigned>(id(melody_step_idx)),
+                   static_cast<unsigned>(id(melody_stop_requested)));
+          id(melody_playing) = false;
+          id(melody_stop_requested) = false;
+
+select:
+  - platform: template
+    name: "Buzzer Melody"
+    id: buzzer_melody_select
+    icon: "mdi:playlist-music"
+    optimistic: true
+    restore_value: true
+    initial_option: "The Real Slim Shady (Long, C minor)"
+    options:
+      - "The Real Slim Shady (Short, C minor)"
+      - "The Real Slim Shady (Long, C minor)"
+      - "The Real Slim Shady (Long, A minor)"
+      - "Stan (Short, G minor)"
+      - "Stan (Long, G minor)"
+      - "Stan (Long, E minor)"
+    web_server:
+      sorting_group_id: group_controls
+      sorting_weight: 89
+
+# ==============================================================================
 # 5. HOME ASSISTANT MOMENTARY CONTROL BUTTONS (With Overlap Interlock)
 # ==============================================================================
 button:
@@ -2950,6 +3338,19 @@ button:
             - delay: 250ms
             - output.turn_off: out_start_delay
             - lambda: 'id(button_busy) = false;'
+
+  - platform: template
+    name: "Cancel Start Delay"
+    icon: "mdi:clock-remove-outline"
+    web_server:
+      sorting_group_id: group_controls
+      sorting_weight: 76
+    on_press:
+      - if:
+          condition:
+            lambda: 'return !id(button_busy);'
+          then:
+            - script.execute: cancel_start_delay_script
 
   - platform: template
     name: "Clean+ (Soil Level)"
@@ -3060,6 +3461,29 @@ button:
       - component.update: protocol_anomaly_latch
 
   - platform: template
+    name: "Play Melody"
+    icon: "mdi:music"
+    web_server:
+      sorting_group_id: group_controls
+      sorting_weight: 90
+    on_press:
+      - if:
+          condition:
+            lambda: 'return id(melody_playing);'
+          then:
+            - lambda: |-
+                id(melody_stop_requested) = true;
+                ESP_LOGI("melody", "Stop requested for active melody");
+          else:
+            - if:
+                condition:
+                  lambda: 'return !id(button_busy);'
+                then:
+                  - script.execute:
+                      id: play_melody_script
+                      melody_idx: !lambda 'return static_cast<int>(id(buzzer_melody_select).active_index().value_or(1));'
+
+  - platform: template
     name: "Bench Test: Chirp Buzzer"
     icon: "mdi:volume-high"
     entity_category: diagnostic
@@ -3069,7 +3493,7 @@ button:
     on_press:
       - if:
           condition:
-            lambda: 'return !id(button_busy);'
+            lambda: 'return !id(button_busy) && !id(melody_playing);'
           then:
             - lambda: |-
                 id(button_busy) = true;

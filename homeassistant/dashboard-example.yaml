@@ -1,6 +1,6 @@
 # Drop-in Home Assistant Lovelace Dashboard Examples
 # Resource registration (Settings -> Dashboards -> Resources):
-#   URL: /local/whirlpool-washer-panel-card.js
+#   URL: /local/whirlpool-washer-panel-card.js?v=1.1.6
 #   Type: JavaScript Module
 
 views:
@@ -19,6 +19,7 @@ views:
             show_dial: auto
             show_telemetry_bar: true
             show_diagnostics: false
+            confirm_start_delay: false
             grid_options:
               columns: 12
               rows: auto

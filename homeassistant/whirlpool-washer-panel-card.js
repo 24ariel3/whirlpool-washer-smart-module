@@ -7,7 +7,7 @@
  * 2-step hold confirmations.
  */
 
-export const CARD_VERSION = "1.1.4";
+export const CARD_VERSION = "1.1.6";
 export const CARD_TAG = "whirlpool-washer-panel-card";
 
 /**
@@ -58,8 +58,11 @@ export const ENTITY_DEFINITIONS = Object.freeze({
   btn_intensive_rinse: { domain: "button", suffix: "intensive_rinse" },
   btn_freshcare: { domain: "button", suffix: "freshcare" },
   btn_start_delay: { domain: "button", suffix: "start_delay" },
+  btn_cancel_start_delay: { domain: "button", suffix: "cancel_start_delay" },
   btn_clean_soil_level: { domain: "button", suffix: "clean_soil_level" },
   btn_child_lock: { domain: "button", suffix: "child_lock_toggle_3s_hold" },
+  buzzer_melody: { domain: "select", suffix: "buzzer_melody" },
+  btn_play_melody: { domain: "button", suffix: "play_melody" },
 
   // Diagnostic sensors & buttons
   acu_firmware_version: { domain: "sensor", suffix: "acu_firmware_version" },
@@ -316,6 +319,7 @@ const ICONS = Object.freeze({
   spin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 12c0-1.1.9-2 2-2 1.7 0 3 1.3 3 3 0 2.5-2 4.5-4.5 4.5C9.3 17.5 7 15.2 7 12.2 7 8.4 10.1 5.5 14 5.5c4.1 0 7 3 7 6.8 0 4.5-3.7 8.2-8.5 8.2-5 0-9-3.9-9-8.8 0-3.2 1.7-6.1 4.4-7.7"/></svg>`,
   rinse: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 5h8"/><path d="M12 5v2"/><path d="M10 9.5l-1.5 3M14 9.5l1.5 3M12 9.5v3.2M7.5 14.5l-1.5 3.2M10.5 15l-.8 3.2M13.5 15l.8 3.2M16.5 14.5l1.5 3.2"/></svg>`,
   delay: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.8 11.5A8 8 0 1 0 12 20"/><path d="M12 7.5v4.6l3 1.7"/><text x="15.2" y="21" font-size="8.2" font-weight="700" fill="currentColor" stroke="none" font-family="system-ui,sans-serif">h</text></svg>`,
+  cancelX: `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M3.2 3.2l7.6 7.6M10.8 3.2l-7.6 7.6"/></svg>`,
   clean: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5l2.2 1.3a3.5 3.5 0 0 0 3.6 0L16 5l3.5 2.6-1.8 3.2-1.7-.9V19H8V9.9l-1.7.9-1.8-3.2L8 5Z"/><path d="M12 9.8l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6.6-1.5Z" fill="currentColor" stroke="none"/></svg>`,
   key: `<svg viewBox="0 0 24 14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="17.5" cy="7" r="3.6"/><path d="M13.8 7H2.5M5.2 7v3M8.2 7v2.3"/></svg>`,
   phaseWash: `<svg viewBox="0 0 26 22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l2 13h16l2-13"/><path d="M4.2 9.5c2 1.4 3.8 1.4 5.8 0 2 1.4 4 1.4 6 0 2 1.4 3.8 1.4 5.8 0"/><circle cx="9.5" cy="14" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.5" cy="13.5" r="1.8"/></svg>`,
@@ -326,6 +330,7 @@ const ICONS = Object.freeze({
   freshcare: `<svg viewBox="0 0 24 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.5 9.5A7.8 7.8 0 0 0 5.3 6.6M4.5 12.5a7.8 7.8 0 0 0 14.2 2.9"/><polyline points="19.8 5.5 19.6 9.7 15.6 9.3"/><polyline points="4.2 16.5 4.4 12.3 8.4 12.7"/><path d="M9.5 8.5l2.5 1 2.5-1 1.5 1.8-1.2 1.2v3.5h-5.6v-3.5L8 10.3l1.5-1.8Z"/></svg>`,
   filter: `<svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="4" y="4" width="14" height="14" rx="2"/><path d="M8 4v14M14 4v14M4 9h14M4 13h14"/></svg>`,
   service: `<svg viewBox="0 0 22 22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 4.3a4 4 0 0 0-5.1 5.1L4.5 14.5a1.8 1.8 0 0 0 2.5 2.5l5.1-5.1a4 4 0 0 0 5.1-5.1l-2.3 2.3-2.5-2.5 2.3-2.3Z"/></svg>`,
+  music: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 15V5l8-1.5V13.5"/><circle cx="6" cy="15" r="2.2"/><circle cx="14" cy="13.5" r="2.2"/></svg>`,
   chevron: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 8 10 12 14 8"/></svg>`,
 });
 
@@ -801,24 +806,28 @@ ha-card, .card-shell {
   box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
 }
 
-/* Split Bottom-Right Clean+ / Key Lock (3 sec) Cell */
+/* Split Middle-Right Start Delay / Clear & Bottom-Right Clean+ / Key Lock (3 sec) Cells */
+.delay-cancel-cell,
 .clean-lock-cell {
   display: flex;
   flex-direction: column;
   background: var(--wwp-btn-bg);
 }
 
+.delay-cancel-cell .bezel-btn.delay-main,
 .clean-lock-cell .bezel-btn.clean-main {
   flex: 1;
   padding: 3px 4px 2px;
   gap: 1px;
 }
 
+.delay-cancel-cell .bezel-btn.delay-main svg,
 .clean-lock-cell .bezel-btn.clean-main svg {
   width: 18px;
   height: 18px;
 }
 
+.delay-cancel-subbtn,
 .keylock-subbtn {
   appearance: none;
   border: 0;
@@ -833,13 +842,55 @@ ha-card, .card-shell {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
   -webkit-tap-highlight-color: transparent;
 }
 
+.delay-cancel-subbtn:hover:not(:disabled),
 .keylock-subbtn:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
+}
+
+.delay-cancel-subbtn:disabled {
+  opacity: 0.28;
+  color: rgba(255, 255, 255, 0.45);
+  cursor: default;
+}
+
+.delay-cancel-subbtn.hold-disabled:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.delay-cancel-subbtn.armed-idle {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+}
+
+.delay-cancel-subbtn.armed-idle:hover:not(:disabled) {
+  background: rgba(245, 158, 11, 0.34);
+  color: #fde68a;
+}
+
+.delay-cancel-subbtn.armed-active {
+  background: rgba(255, 59, 48, 0.22);
+  color: #ff6b63;
+}
+
+.delay-cancel-subbtn.armed-active:hover:not(:disabled) {
+  background: rgba(255, 59, 48, 0.34);
+  color: #ff9a94;
+}
+
+.delay-cancel-subbtn.locked-cue {
+  opacity: 0.42;
+}
+
+.delay-cancel-subbtn svg {
+  width: 9px;
+  height: 9px;
+  flex-shrink: 0;
 }
 
 .keylock-subbtn.locked {
@@ -1287,6 +1338,77 @@ ha-card, .card-shell {
   font-weight: 700;
 }
 
+/* Piezo Buzzer Melody Bar */
+.melody-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: rgba(127, 138, 150, 0.06);
+  border: 1px solid var(--wwp-border);
+}
+
+.melody-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--wwp-muted);
+  white-space: nowrap;
+}
+
+.melody-lbl svg {
+  width: 15px;
+  height: 15px;
+  color: var(--wwp-accent);
+}
+
+.melody-select {
+  flex: 1 1 180px;
+  min-width: 0;
+  appearance: auto;
+  border: 1px solid var(--wwp-border);
+  border-radius: 8px;
+  background: var(--wwp-card-bg);
+  color: var(--wwp-text);
+  padding: 5px 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.melody-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.melody-play-btn {
+  appearance: none;
+  border: 1px solid var(--wwp-border);
+  border-radius: 8px;
+  background: var(--wwp-card-bg);
+  color: var(--wwp-text);
+  padding: 5px 11px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, transform 0.08s;
+}
+.melody-play-btn:hover:not(:disabled) {
+  border-color: var(--wwp-accent);
+}
+.melody-play-btn.pressed {
+  transform: scale(0.97);
+  border-color: var(--wwp-accent);
+}
+.melody-play-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Collapsible Diagnostics Drawer */
 .diag-drawer {
   border-radius: 10px;
@@ -1503,14 +1625,16 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     this._lastNoticeKey = "";
     this._lastBannerKey = "";
     this._lastTelemetryKey = "";
+    this._lastMelodyKey = "";
     this._lastDiagKey = "";
     this._dialAngle = 0;
 
-    // Prefix auto-detection & missing-entity notice state
+    // Prefix auto-detection & missing-entity / guard notice state
     this._configuredPrefix = null; // null when omitted or "auto"
     this._resolvedPrefix = "washing_machine_";
     this._prefixWarning = "";
     this._missingBtnNotice = "";
+    this._missingBtnIsError = true;
     this._missingBtnTimer = null;
 
     // Hardware safety interlock state (mirrors ESP32 button_busy + 2-step confirm)
@@ -1523,6 +1647,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     this._pressedTimer = null;
 
     this._onClick = this._onClick.bind(this);
+    this._onChange = this._onChange.bind(this);
   }
 
   setConfig(config) {
@@ -1548,6 +1673,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       show_dial: showDial,
       show_telemetry_bar: config.show_telemetry_bar !== false,
       show_diagnostics: Boolean(config.show_diagnostics),
+      confirm_start_delay: Boolean(config.confirm_start_delay),
       title: typeof config.title === "string" ? config.title : "",
     };
     this._resolvePrefix();
@@ -1559,6 +1685,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     this._resolvePrefix();
+    this._syncSweepCompletion();
     this._syncDemoAlternator();
     this._render(false);
   }
@@ -1578,6 +1705,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
 
   connectedCallback() {
     this.shadowRoot.addEventListener("click", this._onClick);
+    this.shadowRoot.addEventListener("change", this._onChange);
     if (typeof ResizeObserver !== "undefined") {
       this._resizeObserver = new ResizeObserver((entries) => {
         const width = entries[0]?.contentRect?.width || 0;
@@ -1594,6 +1722,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
 
   disconnectedCallback() {
     this.shadowRoot.removeEventListener("click", this._onClick);
+    this.shadowRoot.removeEventListener("change", this._onChange);
     if (this._resizeObserver) {
       this._resizeObserver.disconnect();
       this._resizeObserver = null;
@@ -1683,11 +1812,13 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     this._prefixWarning = `No washer entities matched prefix '${basePrefix}' — check entity_prefix.`;
   }
 
-  _showMissingBtnNotice(message) {
+  _showMissingBtnNotice(message, isError = true) {
     this._missingBtnNotice = message;
+    this._missingBtnIsError = Boolean(isError);
     if (this._missingBtnTimer) clearTimeout(this._missingBtnTimer);
     this._missingBtnTimer = setTimeout(() => {
       this._missingBtnNotice = "";
+      this._missingBtnIsError = true;
       this._missingBtnTimer = null;
       this._render(true);
     }, 4000);
@@ -1743,16 +1874,88 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     }
   }
 
+  _delayStepIndex() {
+    const hours = parseFloat(this._stateStr("start_delay", "0"));
+    if (Number.isFinite(hours) && hours > 0) {
+      return hours <= 10
+        ? Math.max(1, Math.round(hours * 2))
+        : Math.min(34, Math.round(hours) + 10);
+    }
+    const remMins = parseFloat(this._stateStr("start_delay_remaining", "0"));
+    if (Number.isFinite(remMins) && remMins > 0) {
+      return remMins <= 600
+        ? Math.max(1, Math.ceil(remMins / 30))
+        : Math.min(34, 20 + Math.ceil((remMins - 600) / 60));
+    }
+    return 0;
+  }
+
+  _estimateDelaySweep(cycleState, phase) {
+    const k = this._delayStepIndex();
+    const isActiveOrPaused =
+      cycleState === "Start Delay" || phase === "Paused (Start Delay)";
+    const steps = isActiveOrPaused
+      ? Math.max(1, k || 1)
+      : Math.max(1, k > 0 ? 35 - k : 34);
+    const estMs = Math.min(22000, Math.max(2000, steps * 480 + 1500));
+    const estSec = Math.max(1, Math.round((steps * 420) / 1000));
+    return { steps, estMs, estSec };
+  }
+
+  _computeDelayCancelMode(m) {
+    if (!m.powered) return "none";
+    const hours = parseFloat(this._stateStr("start_delay", "0")) || 0;
+    const remMins = parseFloat(this._stateStr("start_delay_remaining", "0")) || 0;
+    const hasDelay =
+      m.startDelayActive ||
+      hours > 0 ||
+      remMins > 0 ||
+      m.cycleState === "Start Delay" ||
+      m.phase === "Paused (Start Delay)";
+    if (!hasDelay) return "none";
+    if (m.cycleState === "Start Delay") return "active";
+    if (m.phase === "Paused (Start Delay)") return "paused";
+    if (m.cycleState === "Idle / Menu") return "idle";
+    return "none";
+  }
+
+  _syncSweepCompletion() {
+    if (!this._activeHold || this._activeHold.kind !== "cancel_start_delay") return;
+    const cycleState = this._stateStr("cycle_state", "Off / Standby");
+    const phase = this._stateStr("washing_phase", "Off");
+    const delayActive = this._isOn("start_delay_active");
+    const hours = parseFloat(this._stateStr("start_delay", "0")) || 0;
+    const remMins = parseFloat(this._stateStr("start_delay_remaining", "0")) || 0;
+    const cleared =
+      (!delayActive &&
+        hours <= 0 &&
+        remMins <= 0 &&
+        cycleState !== "Start Delay" &&
+        phase !== "Paused (Start Delay)") ||
+      cycleState === "Running" ||
+      cycleState === "Off / Standby" ||
+      cycleState === "Complete";
+    if (!cleared) return;
+
+    if (this._busyTimer) {
+      clearTimeout(this._busyTimer);
+      this._busyTimer = null;
+    }
+    this._activeHold = null;
+    this._busyUntil = Date.now() + 300;
+  }
+
   _isBusy() {
     return Date.now() < this._busyUntil;
   }
 
-  _startCooldown(durationMs, holdLabel = null) {
+  _startCooldown(durationMs, holdLabel = null, holdKind = null) {
     this._busyUntil = Date.now() + durationMs;
     const hadHold = Boolean(this._activeHold);
     if (holdLabel) {
       this._activeHold = {
         label: holdLabel,
+        kind: holdKind || null,
         durationMs,
         startedAt: Date.now(),
       };
@@ -1802,7 +2005,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     }
   }
 
-  _openConfirm({ key, label, danger, entityKey, holdMs, holdLabel }) {
+  _openConfirm({ key, label, danger, entityKey, holdMs, holdLabel, holdKind = null, actionName = null }) {
     if (this._confirmTimer) clearTimeout(this._confirmTimer);
     this._pendingConfirm = {
       key,
@@ -1810,7 +2013,9 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       danger: Boolean(danger),
       entityKey,
       holdMs,
-      holdLabel,
+      holdLabel: holdLabel || null,
+      holdKind: holdKind || null,
+      actionName: actionName || null,
       expiresAt: Date.now() + 4000,
     };
     this._confirmTimer = setTimeout(() => {
@@ -1830,18 +2035,18 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     this._render(true);
   }
 
-  _pressButton(entityKey, cooldownMs = 300, holdLabel = null, actionName = null) {
+  _pressButton(entityKey, cooldownMs = 300, holdLabel = null, actionName = null, holdKind = null) {
     if (!this._hass || this._isBusy()) return;
     const entityId = this._entityId(entityKey);
     if (!entityId) return;
     if (this._hass.states && !(entityId in this._hass.states)) {
-      this._showMissingBtnNotice(`Button entity not found: ${entityId}`);
+      this._showMissingBtnNotice(`Button entity not found: ${entityId}`, true);
       return;
     }
     if (actionName && !holdLabel) {
       this._flashPressed(actionName);
     }
-    this._startCooldown(cooldownMs, holdLabel);
+    this._startCooldown(cooldownMs, holdLabel, holdKind);
     try {
       this._hass.callService("button", "press", { entity_id: entityId });
     } catch (_err) {
@@ -1863,7 +2068,13 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     if (action === "confirm_yes" && this._pendingConfirm) {
       const pending = this._pendingConfirm;
       this._dismissConfirm();
-      this._pressButton(pending.entityKey, pending.holdMs, pending.holdLabel);
+      this._pressButton(
+        pending.entityKey,
+        pending.holdMs,
+        pending.holdLabel,
+        pending.actionName,
+        pending.holdKind
+      );
       return;
     }
 
@@ -1873,6 +2084,12 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     }
 
     if (!this._isControllerOnline() || this._isBusy()) return;
+
+    if (action === "play_melody") {
+      this._dismissConfirm();
+      this._pressButton("btn_play_melody", 300, null, "play_melody");
+      return;
+    }
 
     const cycleState = this._stateStr("cycle_state", "Off / Standby");
     const noWater = this._isOn("no_water");
@@ -1896,6 +2113,71 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
         this._dismissConfirm();
         this._pressButton("btn_power_toggle", 350, null, "power");
       }
+      return;
+    }
+
+    if (action === "cancel_start_delay") {
+      const m = this._computeDisplayModel();
+      const mode = this._computeDelayCancelMode(m);
+      if (mode === "none") return;
+      if (m.keyLock) {
+        this._dismissConfirm();
+        this._showMissingBtnNotice(
+          "Key Lock is ON — unlock panel (3 sec) before clearing Start Delay",
+          false
+        );
+        return;
+      }
+      const { estMs, estSec } = this._estimateDelaySweep(cycleState, phase);
+      const delayStr = this._formatDelayLabel(
+        this._stateStr("start_delay", "0"),
+        this._stateStr("start_delay_remaining_formatted", "0:00"),
+        m.startDelayActive
+      );
+      if (mode === "active") {
+        this._openConfirm({
+          key: "cancel_start_delay",
+          label: `Cancel Start Delay (${delayStr}) & start wash NOW? Steps delay to 0 and locks door.`,
+          danger: true,
+          entityKey: "btn_cancel_start_delay",
+          holdMs: estMs,
+          holdLabel: `Cancelling Start Delay (${delayStr})...`,
+          holdKind: "cancel_start_delay",
+        });
+      } else if (mode === "paused") {
+        this._openConfirm({
+          key: "cancel_start_delay",
+          label: `Clear paused Start Delay (${delayStr} → 0:00)?`,
+          danger: false,
+          entityKey: "btn_cancel_start_delay",
+          holdMs: estMs,
+          holdLabel: `Clearing Start Delay (${delayStr})...`,
+          holdKind: "cancel_start_delay",
+        });
+      } else {
+        this._openConfirm({
+          key: "cancel_start_delay",
+          label: `Clear Start Delay (${delayStr} → Off)? Keeps Temp/Spin/options (~${estSec} s sweep).`,
+          danger: false,
+          entityKey: "btn_cancel_start_delay",
+          holdMs: estMs,
+          holdLabel: `Clearing Start Delay (${delayStr})...`,
+          holdKind: "cancel_start_delay",
+        });
+      }
+      return;
+    }
+
+    if (action === "start_delay" && this._config.confirm_start_delay) {
+      this._openConfirm({
+        key: "start_delay_confirm",
+        label: "Set native Start Delay? (Schedule via HA instead)",
+        danger: false,
+        entityKey: "btn_start_delay",
+        holdMs: 300,
+        holdLabel: null,
+        actionName: "start_delay",
+      });
       return;
     }
 
@@ -1967,6 +2249,26 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
     if (entityKey) {
       this._dismissConfirm();
       this._pressButton(entityKey, 300, null, action);
+    }
+  }
+
+  _onChange(ev) {
+    const target = ev.target?.closest?.('[data-action="melody_select"]');
+    if (!target || !this._hass || !this._isControllerOnline() || this._isBusy()) return;
+    const entityId = this._entityId("buzzer_melody");
+    if (!entityId) return;
+    if (this._hass.states && !(entityId in this._hass.states)) {
+      this._showMissingBtnNotice(`Select entity not found: ${entityId}`, true);
+      return;
+    }
+    this._startCooldown(250);
+    try {
+      this._hass.callService("select", "select_option", {
+        entity_id: entityId,
+        option: target.value,
+      });
+    } catch (_err) {
+      // Handled silently so UI recovers cleanly after cooldown.
     }
   }
 
@@ -2263,6 +2565,11 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
         // Track only entity availability so HA button last-pressed ISO timestamps
         // never trigger spurious DOM re-renders on short taps.
         parts.push(obj ? "1" : "0");
+      } else if (def.domain === "select") {
+        const opts = Array.isArray(obj?.attributes?.options)
+          ? obj.attributes.options.join(",")
+          : "";
+        parts.push(obj ? `${obj.state}:${opts}` : "∅");
       } else {
         parts.push(obj ? String(obj.state) : "∅");
       }
@@ -2399,13 +2706,54 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       </div>`;
   }
 
+  _renderMelodyBar(m) {
+    const selObj = this._stateObj("buzzer_melody");
+    const btnObj = this._stateObj("btn_play_melody");
+    if (!selObj && !btnObj) return "";
+    const holdBusy = Boolean(this._activeHold);
+    const disabled = !m.online || holdBusy ? "disabled" : "";
+    const fallbackOptions = [
+      "The Real Slim Shady (Short, C minor)",
+      "The Real Slim Shady (Long, C minor)",
+      "The Real Slim Shady (Long, A minor)",
+      "Stan (Short, G minor)",
+      "Stan (Long, G minor)",
+      "Stan (Long, E minor)",
+    ];
+    const options =
+      Array.isArray(selObj?.attributes?.options) && selObj.attributes.options.length > 0
+        ? selObj.attributes.options
+        : fallbackOptions;
+    const selected = this._stateStr("buzzer_melody", options[1] || options[0]);
+    const optionsHtml = options
+      .map((opt) => {
+        const isSel = String(opt) === selected ? "selected" : "";
+        return `<option value="${escapeHtml(opt)}" ${isSel}>${escapeHtml(opt)}</option>`;
+      })
+      .join("");
+    const selectHtml = selObj
+      ? `<select class="melody-select" data-action="melody_select" aria-label="Buzzer Melody" ${disabled}>${optionsHtml}</select>`
+      : "";
+    const playHtml = btnObj
+      ? `<button type="button" class="melody-play-btn" data-action="play_melody" ${disabled} title="Play selected melody (press again to stop)">Play / Stop</button>`
+      : "";
+    return `
+      <div class="melody-bar">
+        <span class="melody-lbl">${ICONS.music}<span>Buzzer Melody</span></span>
+        ${selectHtml}
+        ${playHtml}
+      </div>`;
+  }
+
   _renderConfigNotices() {
     const out = [];
     if (this._prefixWarning) {
       out.push(`<div class="config-notice" role="alert">${escapeHtml(this._prefixWarning)}</div>`);
     }
     if (this._missingBtnNotice) {
-      out.push(`<div class="config-notice error" role="alert">${escapeHtml(this._missingBtnNotice)}</div>`);
+      out.push(
+        `<div class="config-notice ${this._missingBtnIsError ? "error" : ""}" role="alert">${escapeHtml(this._missingBtnNotice)}</div>`
+      );
     }
     return out.join("");
   }
@@ -2516,6 +2864,18 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
           m.startDelayActive
         )
       : "—";
+    const delayCancelMode = this._computeDelayCancelMode(m);
+    const delayCancelDisabled = controlsDisabled || delayCancelMode === "none";
+    const delayCancelTitle =
+      delayCancelMode === "none"
+        ? "No Start Delay to clear"
+        : m.keyLock
+        ? "Unlock Key Lock (3 sec) before clearing Start Delay"
+        : delayCancelMode === "active"
+        ? "Cancel Start Delay & start wash now (confirms first)"
+        : delayCancelMode === "paused"
+        ? "Clear paused Start Delay (confirms first)"
+        : "Clear Start Delay back to Off (confirms first)";
     const fcVal = !m.powered
       ? "—"
       : m.freshcareRunning
@@ -2526,12 +2886,21 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
 
     const digitsPowered = m.powered || !m.online || Boolean(this._prefixWarning);
     const digitsKey = `${m.digits}|${m.showColon ? 1 : 0}|${digitsPowered ? 1 : 0}`;
-    const noticeKey = `${this._prefixWarning}|${this._missingBtnNotice}`;
+    const noticeKey = `${this._prefixWarning}|${this._missingBtnNotice}|${this._missingBtnIsError ? 1 : 0}`;
     const bannerKey = this._activeHold
-      ? `H:${this._activeHold.startedAt}:${this._activeHold.label}`
+      ? this._activeHold.kind === "cancel_start_delay"
+        ? `H:${this._activeHold.startedAt}:cancel_start_delay`
+        : `H:${this._activeHold.startedAt}:${this._activeHold.label}`
       : this._pendingConfirm
       ? `C:${this._pendingConfirm.expiresAt}:${this._pendingConfirm.key}`
       : "";
+    const liveHoldText =
+      this._activeHold?.kind === "cancel_start_delay" &&
+      delayVal &&
+      delayVal !== "Off" &&
+      delayVal !== "—"
+        ? `Clearing Start Delay (${delayVal})...`
+        : this._activeHold?.label || "";
 
     return {
       showDialWide,
@@ -2549,11 +2918,15 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       cleanRaw,
       cleanVal,
       delayVal,
+      delayCancelMode,
+      delayCancelDisabled,
+      delayCancelTitle,
       fcVal,
       digitsPowered,
       digitsKey,
       noticeKey,
       bannerKey,
+      liveHoldText,
     };
   }
 
@@ -2661,6 +3034,22 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       activeOpt: m.powered && v.cleanRaw !== "Off",
     });
 
+    const delayCancelBtn = root.querySelector('[data-action="cancel_start_delay"]');
+    if (delayCancelBtn) {
+      delayCancelBtn.disabled = v.delayCancelDisabled;
+      delayCancelBtn.title = v.delayCancelTitle;
+      delayCancelBtn.classList.toggle("hold-disabled", v.controlsDisabled);
+      delayCancelBtn.classList.toggle(
+        "armed-idle",
+        v.delayCancelMode === "idle" || v.delayCancelMode === "paused"
+      );
+      delayCancelBtn.classList.toggle("armed-active", v.delayCancelMode === "active");
+      delayCancelBtn.classList.toggle(
+        "locked-cue",
+        v.delayCancelMode !== "none" && m.keyLock
+      );
+    }
+
     const keyLockBtn = root.querySelector('[data-action="key_lock_3s"]');
     if (keyLockBtn) {
       keyLockBtn.disabled = v.controlsDisabled;
@@ -2724,12 +3113,18 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       noticeSlot.innerHTML = this._renderConfigNotices();
     }
 
-    // Safety banner slot (keyed so 1s runtime ticks never restart confirm/hold animations)
+    // Safety banner slot (keyed so 1s runtime ticks never restart confirm/hold animations;
+    // patches live sweep text in-place while Start Delay steps down/wraps)
     const bannerSlot = root.querySelector('[data-slot="safety-banner"]');
-    if (bannerSlot && v.bannerKey !== this._lastBannerKey) {
-      this._lastBannerKey = v.bannerKey;
-      bannerSlot.innerHTML = this._renderSafetyBanner();
-      this._animateSafetyBars();
+    if (bannerSlot) {
+      if (v.bannerKey !== this._lastBannerKey) {
+        this._lastBannerKey = v.bannerKey;
+        bannerSlot.innerHTML = this._renderSafetyBanner();
+        this._animateSafetyBars();
+      } else if (this._activeHold?.kind === "cancel_start_delay" && v.liveHoldText) {
+        const safetyTxt = bannerSlot.querySelector(".safety-text");
+        if (safetyTxt) safetyTxt.textContent = v.liveHoldText;
+      }
     }
 
     // Telemetry slot
@@ -2739,6 +3134,16 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
       if (telemetryHtml !== this._lastTelemetryKey) {
         this._lastTelemetryKey = telemetryHtml;
         telemetrySlot.innerHTML = telemetryHtml;
+      }
+    }
+
+    // Melody selector slot
+    const melodySlot = root.querySelector('[data-slot="melody"]');
+    if (melodySlot) {
+      const melodyHtml = this._renderMelodyBar(m);
+      if (melodyHtml !== this._lastMelodyKey) {
+        this._lastMelodyKey = melodyHtml;
+        melodySlot.innerHTML = melodyHtml;
       }
     }
 
@@ -2858,12 +3263,19 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
                 <span class="fc-box">FRESH<br/>CARE+</span>
                 <span class="bezel-val">${escapeHtml(v.fcVal)}</span>
               </button>
-              <button type="button" class="bezel-btn ${m.powered && m.startDelayActive ? "active-opt" : ""} ${lockedCue}"
-                      data-action="start_delay" ${optDisabled}
-                      title="Start Delay (${escapeHtml(v.delayVal)})">
-                ${ICONS.delay}
-                <span class="bezel-val">${escapeHtml(v.delayVal)}</span>
-              </button>
+              <div class="delay-cancel-cell">
+                <button type="button" class="bezel-btn delay-main ${m.powered && m.startDelayActive ? "active-opt" : ""} ${lockedCue}"
+                        data-action="start_delay" ${optDisabled}
+                        title="Start Delay (${escapeHtml(v.delayVal)})">
+                  ${ICONS.delay}
+                  <span class="bezel-val">${escapeHtml(v.delayVal)}</span>
+                </button>
+                <button type="button" class="delay-cancel-subbtn ${v.controlsDisabled ? "hold-disabled" : ""} ${v.delayCancelMode === "active" ? "armed-active" : v.delayCancelMode === "idle" || v.delayCancelMode === "paused" ? "armed-idle" : ""} ${v.delayCancelMode !== "none" && m.keyLock ? "locked-cue" : ""}"
+                        data-action="cancel_start_delay" ${v.delayCancelDisabled ? "disabled" : ""}
+                        title="${escapeHtml(v.delayCancelTitle)}">
+                  ${ICONS.cancelX}<span>Clear</span>
+                </button>
+              </div>
               <div class="clean-lock-cell">
                 <button type="button" class="bezel-btn clean-main ${m.powered && v.cleanRaw !== "Off" ? "active-opt" : ""} ${lockedCue}"
                         data-action="clean_soil_level" ${optDisabled}
@@ -2949,6 +3361,8 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
 
     const telemetryHtml = this._renderTelemetryBar(m);
     this._lastTelemetryKey = telemetryHtml;
+    const melodyHtml = this._renderMelodyBar(m);
+    this._lastMelodyKey = melodyHtml;
     const diagHtml = this._renderDiagnostics(m);
     this._lastDiagKey = diagHtml;
 
@@ -2965,6 +3379,7 @@ export class WhirlpoolWasherPanelCard extends HTMLElement {
           <div class="slot-empty" data-slot="config-notices">${this._renderConfigNotices()}</div>
           <div class="slot-empty" data-slot="safety-banner">${this._renderSafetyBanner()}</div>
           ${this._config.show_telemetry_bar ? `<div data-slot="telemetry">${telemetryHtml}</div>` : ""}
+          <div class="slot-empty" data-slot="melody">${melodyHtml}</div>
           ${this._config.show_diagnostics ? `<div data-slot="diagnostics">${diagHtml}</div>` : ""}
         </div>
       </ha-card>

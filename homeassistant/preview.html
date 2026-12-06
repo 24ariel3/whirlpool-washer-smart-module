@@ -293,6 +293,7 @@
 
         <label class="chk-lbl"><input type="checkbox" id="chk-telemetry" checked /> Telemetry</label>
         <label class="chk-lbl"><input type="checkbox" id="chk-diag" checked /> Diagnostics</label>
+        <label class="chk-lbl"><input type="checkbox" id="chk-confirm-delay" /> Confirm Delay</label>
         <label class="chk-lbl"><input type="checkbox" id="chk-title" /> Title</label>
       </div>
     </div>
@@ -403,6 +404,15 @@
         sensor_uptime: "14820",
       };
 
+      const MELODIES = [
+        "The Real Slim Shady (Short, C minor)",
+        "The Real Slim Shady (Long, C minor)",
+        "The Real Slim Shady (Long, A minor)",
+        "Stan (Short, G minor)",
+        "Stan (Long, G minor)",
+        "Stan (Long, E minor)",
+      ];
+
       const merged = { ...defaults, ...overrides };
       const states = {};
       for (const def of Object.values(ENTITY_DEFINITIONS)) {
@@ -410,6 +420,10 @@
           states[`button.${PREFIX}${def.suffix}`] = { state: "unknown" };
         }
       }
+      states[`select.${PREFIX}buzzer_melody`] = {
+        state: MELODIES[1],
+        attributes: { options: MELODIES },
+      };
       for (const [k, val] of Object.entries(merged)) {
         if (k.startsWith("sensor_")) {
           states[`sensor.${PREFIX}${k.slice(7)}`] = { state: String(val) };
@@ -494,6 +508,23 @@
         label: "Idle — Door Open",
         overrides: {
           binary_door_closed: "off",
+        },
+      },
+      {
+        group: "idle",
+        id: "idle_delay_armed",
+        label: "Idle — Start Delay Armed (0:30)",
+        overrides: {
+          sensor_cycle_state: "Idle / Menu",
+          sensor_washing_phase: "Menu / Ready",
+          sensor_temperature: "40°C",
+          sensor_spin_speed: "1000 RPM",
+          sensor_intensive_rinse: "Level 1",
+          binary_freshcare: "on",
+          sensor_start_delay: "0.5",
+          sensor_start_delay_remaining: "30",
+          sensor_start_delay_remaining_formatted: "0:30",
+          binary_start_delay_active: "on",
         },
       },
       {
@@ -860,7 +891,14 @@
         states: currentStates,
         callService(domain, service, data) {
           const eid = data?.entity_id || "";
-          logService(`${domain}.${service} → ${eid}`);
+          const extra = data?.option ? ` (${data.option})` : "";
+          logService(`${domain}.${service} → ${eid}${extra}`);
+          if (domain === "select" && service === "select_option" && eid === `select.${PREFIX}buzzer_melody` && data?.option) {
+            const cur = currentStates[eid] || { attributes: { options: [] } };
+            currentStates[eid] = { state: String(data.option), attributes: cur.attributes };
+            pushHass();
+            return;
+          }
           simulatePress(eid);
         },
       };
@@ -923,6 +961,15 @@
         return;
       }
 
+      if (entityId === `button.${PREFIX}play_melody`) {
+        const chosen = getEntity(`select.${PREFIX}buzzer_melody`) || "The Real Slim Shady (Long, C minor)";
+        const active = getEntity(`binary_sensor.${PREFIX}piezo_buzzer_active`) === "on";
+        setEntity(`binary_sensor.${PREFIX}piezo_buzzer_active`, active ? "off" : "on");
+        logService(`Mock ESP32 LEDC: ${active ? "Stopped" : "Playing"} '${chosen}' on GPIO13`, true);
+        pushHass();
+        return;
+      }
+
       if (entityId === `button.${PREFIX}reset_i2c_diagnostics`) {
         setEntity(
           `sensor.${PREFIX}i2c_sniffer_diagnostics`,
@@ -959,6 +1006,51 @@
           const next = getEntity(`binary_sensor.${PREFIX}freshcare`) === "on" ? "off" : "on";
           setEntity(`binary_sensor.${PREFIX}freshcare`, next);
         }
+      } else if (entityId === `button.${PREFIX}cancel_start_delay`) {
+        const phase = getEntity(`sensor.${PREFIX}washing_phase`);
+        const setDelayHours = (h) => {
+          setEntity(`sensor.${PREFIX}start_delay`, h.toFixed(1));
+          setEntity(`binary_sensor.${PREFIX}start_delay_active`, h > 0 ? "on" : "off");
+          const mins = Math.round(h * 60);
+          setEntity(`sensor.${PREFIX}start_delay_remaining`, mins);
+          setEntity(
+            `sensor.${PREFIX}start_delay_remaining_formatted`,
+            `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`
+          );
+        };
+        if (window.__wwpSweepTimer) clearInterval(window.__wwpSweepTimer);
+        if (st === "Start Delay") {
+          setTimeout(() => {
+            setDelayHours(0);
+            setEntity(`sensor.${PREFIX}cycle_state`, "Running");
+            setEntity(`sensor.${PREFIX}washing_phase`, "Entrapment / Startup");
+            setEntity(`binary_sensor.${PREFIX}door_locked`, "on");
+            logService("Mock Option 3: Stepped Start Delay down to 0 → Wash started (Entrapment)", true);
+            pushHass();
+          }, 900);
+        } else if (phase === "Paused (Start Delay)") {
+          setTimeout(() => {
+            setDelayHours(0);
+            setEntity(`sensor.${PREFIX}cycle_state`, "Idle / Menu");
+            setEntity(`sensor.${PREFIX}washing_phase`, "Menu / Ready");
+            logService("Mock Option 3: Cleared Paused Start Delay → 0:00 (Idle / Menu)", true);
+            pushHass();
+          }, 900);
+        } else if (st === "Idle / Menu") {
+          const steps = [2.0, 6.0, 16.0, 24.0, 0.0];
+          let i = 0;
+          window.__wwpSweepTimer = setInterval(() => {
+            const nextH = steps[i++];
+            setDelayHours(nextH);
+            if (nextH === 0) {
+              clearInterval(window.__wwpSweepTimer);
+              window.__wwpSweepTimer = null;
+              logService("Mock Option 2: Swept Start Delay forward to Off (options preserved)", true);
+            }
+            pushHass();
+          }, 360);
+        }
+        return;
       } else if (entityId === `button.${PREFIX}start_delay`) {
         const cur = parseFloat(getEntity(`sensor.${PREFIX}start_delay`)) || 0;
         const idx = DELAYS.indexOf(cur);
@@ -1003,12 +1095,17 @@
         show_dial: document.getElementById("dial-mode").value,
         show_telemetry_bar: document.getElementById("chk-telemetry").checked,
         show_diagnostics: document.getElementById("chk-diag").checked,
+        confirm_start_delay: document.getElementById("chk-confirm-delay").checked,
         title: document.getElementById("chk-title").checked ? "Laundry Room Washer" : "",
       });
       pushHass();
     }
 
     function selectPreset(preset) {
+      if (window.__wwpSweepTimer) {
+        clearInterval(window.__wwpSweepTimer);
+        window.__wwpSweepTimer = null;
+      }
       activePresetId = preset.id;
       currentStates = baseStates(preset.overrides);
       document.querySelectorAll(".preset-btn[data-preset]").forEach((b) => {
@@ -1056,6 +1153,7 @@
     document.getElementById("dial-mode").addEventListener("change", applyConfig);
     document.getElementById("chk-telemetry").addEventListener("change", applyConfig);
     document.getElementById("chk-diag").addEventListener("change", applyConfig);
+    document.getElementById("chk-confirm-delay").addEventListener("change", applyConfig);
     document.getElementById("chk-title").addEventListener("change", applyConfig);
 
     document.getElementById("dial-prog-jump").addEventListener("change", (ev) => {
