@@ -10,7 +10,7 @@ By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing c
 
 - **100% Local Home Assistant Control:** Toggle Power, `3 s` Cancel Cycle, Start/Pause, Temperature, Spin Speed, Intensive Rinse, Clean+, FreshCare+, `3 s` Child Key Lock, and Start Delay (including closed-loop Cancel Delay back to `Off`) — with zero cloud dependency.
 - **Custom Whirlpool Fascia Card (`v1.1.6`):** Zero-build Lovelace card mirroring the `FFB 8248 BV IL` 14-program dial, black-glass 7-segment display, live progress (`%`), sump water temperature (`°C`), and 2-step safety confirmations.
-- **Standalone Browser Web UI (`web_server` v3):** Works out of the box at `http://<washer-ip>` with 6 grouped entity views even without Home Assistant, plus live GPIO sensing on all 8 physical front-panel buttons.
+- **Built-in ESPHome Web UI (`web_server` v3):** Works out of the box at `http://<washer-ip>` with 6 grouped entity views even without Home Assistant, plus live GPIO sensing on all 8 physical front-panel buttons.
 - **Actionable Alerts & Fault Decoding:** Real-time detection for wash end, door closed/locked, `h2o` (no water), timer-hold/unbalance sensing, and live `Fxx` ACU fault codes with `S[5]` sub-codes.
 - **Custom Piezo Buzzer Melodies:** Hardware-PWM (`LEDC`) melody player on `GPIO13` (pure High-Z idle) with 6 selectable tracks, plus a CLI toolkit to compile custom `.melody` / `.rtttl` / `.mid` files into C++17 tables and audition piezo-modeled `.wav` previews.
 - **Complete Open Hardware & Protocol Docs:** KiCad schematic + BOM, annotated PCB wiring walkthrough, printable SolidWorks 3D enclosure (`STL`), and documented **Whirlpool/Indesit WINDY `0x48` I²C protocol specification**.
@@ -205,7 +205,7 @@ Registers, checksums (`ch=0x00 SUM8` vs. `ch=0x01 CRC-16/CCITT-FALSE`), and stat
 [`firmware/washer-smart-module.yaml`](./firmware/washer-smart-module.yaml) is a self-contained **ESP-IDF** (`ESP32`) configuration designed for reliability and zero bus contention:
 
 - **Dedicated Core-1 I²C Sniffer (`on_boot` ISR + `10 ms` Ring Drain):** Captures `0x49`, `0x60`, `0x61`, `0x62`, `0x3F`, `0x20`, and `0x5F` frames with per-segment `0..8`-bit delayed-`START` recovery and dynamic `Cmd 0x49` pointer tracking (`acu_lookup_table_addr`, `acu_fault_history_addr`, `acu_active_fault_addr`).
-- **Standalone Web UI (`web_server` v3) & Tuned Wi-Fi:** Serves a standalone local dashboard at `http://<washer-ip>` (grouped into `Cycle Status`, `Selected Options`, `Controls`, `Faults & Alerts`, `Physical Buttons (GPIO)`, and `Diagnostics & I2C`) with Wi-Fi tuned (`output_power: 14dB`, `power_save_mode: none`) for reliable operation inside the sheet-metal chassis.
+- **Built-in ESPHome Web UI (`web_server` v3) & Tuned Wi-Fi:** Exposes ESPHome's built-in local `web_server` dashboard at `http://<washer-ip>` (grouped into `Cycle Status`, `Selected Options`, `Controls`, `Faults & Alerts`, `Physical Buttons (GPIO)`, and `Diagnostics & I2C`) with Wi-Fi tuned (`output_power: 14dB`, `power_save_mode: none`) for reliable operation inside the sheet-metal chassis.
 - **Bidirectional Physical Button & Buzzer GPIO Sensing:** Exposes live binary sensors (`Power Button Physical` through `Start Delay Button Physical` + `Piezo Buzzer Active`) alongside `button_busy` interlocks and change-deduplicated template telemetry, letting HA automations trigger on physical panel presses.
 - **Closed-Loop `Cancel Start Delay` (`cancel_start_delay_script`):** Safely steps `Start Delay` back to `Off` via live I²C feedback (`B[5]` / `S[2]` / `S[4..5]`), supporting both **Option 2 (Idle forward wrap keeping Temp/Spin/options)** and **Option 3 (Active/Paused downward step)** with Key Lock and stall guards.
 - **Arcadia/WINDY Fault Decoding & `Protocol Anomaly Latch`:** Decodes live `Fault Code` (`Fxx` + `S[5]` sub-codes) and `Last Stored Fault` (`0x3194`), while latching the first unexpected bus state (`S[0]`, `S[1] & 0x43`, unseen `S[2]`, non-Autotest fault reads, unknown `0x3F`/`0x5F`/opcodes) until cleared via `Reset I2C Diagnostics`.
@@ -222,6 +222,8 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 - **Offline Browser Preview & Simulator ([`homeassistant/preview.html`](./homeassistant/preview.html)):** Interactive HTML simulator with 1-click presets for every verified washer state (`Off`, `Idle`, `Entrapment`, `Main Wash`, `FreshCare+`, `Start Delay`, `Demo Mode`, `h2o`, `Autotest 18:88 / F20 / At`, `Fault F05/F06`), light/dark HA themes, and responsive widths (`375px–820px`).
 - **Automations:** Ready-to-use dashboard snippets ([`dashboard-example.yaml`](./homeassistant/dashboard-example.yaml)), Scheduled-Start Delay-Clear guard ([`homeassistant/README.md`](./homeassistant/README.md#scheduled-start-safety-automation-home-assistant)), and persistent snapshot alert automation for `Protocol Anomaly Latch` ([`anomaly-automation-example.yaml`](./homeassistant/anomaly-automation-example.yaml)).
 
+![Home Assistant Whirlpool FFB 8248 BV IL Fascia Card](./photos/readme/12-home-assistant-card.png)
+
 ---
 
 ## 8. What We Achieved & What Works Today
@@ -236,7 +238,7 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 | **Start Delay (`35/35` steps) + Closed-Loop Cancel** | **Verified Live + Automated** | All `0:30–24h` `B[5]` steps, `S[4..5]` countdown, Option 2/3 closed-loop sweep & C++17 tests |
 | **Child Key Lock (`B[8]`), Door Closed/Locked (`S[1]` bits `3/4`)** | **Verified Live** | Verified including `~12.1 s` post-abort cooldown & unlock-gated `Cmd 0x5F 01 06` sleep |
 | **No Water (`h2o`), Demo Mode & Autotest (`F20`)** | **Verified Live** | `S[1] bit 2` `h2o`, `S[2]=0x1D` Demo (`dOn`), `S[2]=0x1C` Autotest + `0x3194` Last Fault recall |
-| **Remote Button Control, Physical Sensors & Web UI** | **Verified Live** | All 8 buttons wired with `button_busy`, live GPIO press binary sensors, standalone `web_server` v3 & 2-step HA confirms |
+| **Remote Button Control, Physical Sensors & ESPHome Web UI** | **Verified Live** | All 8 buttons wired with `button_busy`, live GPIO press binary sensors, built-in `web_server` v3 & 2-step HA confirms |
 | **6-Melody Piezo Player + HA Card Selector** | **Validated (Codegen & Tests)** | Single shared `LEDC` player, High-Z restore, unit/C++17/HA card parity tests & ESPHome codegen *(awaiting OTA flash)* |
 
 ---
