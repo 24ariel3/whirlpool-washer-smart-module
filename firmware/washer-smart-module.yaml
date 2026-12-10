@@ -2342,6 +2342,21 @@ interval:
               id(protocol_anomaly_text) = msg;
             }
           };
+          auto report_aux_frame = [&](uint8_t ch, uint8_t cmd, uint8_t plen, const uint8_t *payload, bool latch_new) {
+            char hex_aux[96];
+            int pos = snprintf(hex_aux, sizeof(hex_aux), "CH%02X CMD%02X L%02X:", ch, cmd, plen);
+            for (uint8_t k = 0; k < plen && pos < 88; k++) {
+              pos += snprintf(hex_aux + pos, sizeof(hex_aux) - pos, " %02X", payload[k]);
+            }
+            if (id(decoded_aux_hex).state != hex_aux) {
+              id(decoded_aux_hex).publish_state(hex_aux);
+            }
+            if (latch_new) {
+              char anom[104];
+              snprintf(anom, sizeof(anom), "NEW %s", hex_aux);
+              latch_anomaly(anom);
+            }
+          };
 
           auto scan_bytes_for_frames = [&](const uint8_t *raw, uint8_t raw_len, uint32_t now_ms) -> bool {
             if (raw_len < 7) return false;
@@ -2408,17 +2423,7 @@ interval:
                                    fw_buf, raw[i + 7], raw[i + 18], logged_sf, logged_lut, logged_fh, logged_af);
                         }
                       } else if (cmd != 0x49) {
-                        char hex_aux[96];
-                        int pos = snprintf(hex_aux, sizeof(hex_aux), "CH%02X CMD%02X L%02X:", ch, cmd, plen);
-                        for (uint8_t k = 0; k < plen && pos < 88; k++) {
-                          pos += snprintf(hex_aux + pos, sizeof(hex_aux) - pos, " %02X", raw[i + 5 + k]);
-                        }
-                        if (id(decoded_aux_hex).state != hex_aux) {
-                          id(decoded_aux_hex).publish_state(hex_aux);
-                        }
-                        char anom[96];
-                        snprintf(anom, sizeof(anom), "NEW %s", hex_aux);
-                        latch_anomaly(anom);
+                        report_aux_frame(ch, cmd, plen, &raw[i + 5], true);
                       }
                       i += (total00 - 1);
                     }
@@ -2656,19 +2661,7 @@ interval:
                         }
                       }
                       if (emit_aux) {
-                        char hex_aux[96];
-                        int pos = snprintf(hex_aux, sizeof(hex_aux), "CH%02X CMD%02X L%02X:", ch, cmd, plen);
-                        for (uint8_t k = 0; k < plen && pos < 88; k++) {
-                          pos += snprintf(hex_aux + pos, sizeof(hex_aux) - pos, " %02X", raw[i + 5 + k]);
-                        }
-                        if (id(decoded_aux_hex).state != hex_aux) {
-                          id(decoded_aux_hex).publish_state(hex_aux);
-                        }
-                        if (!is_known_aux) {
-                          char anom[96];
-                          snprintf(anom, sizeof(anom), "NEW %s", hex_aux);
-                          latch_anomaly(anom);
-                        }
+                        report_aux_frame(ch, cmd, plen, &raw[i + 5], !is_known_aux);
                       }
                     }
                     i += (total - 1);
