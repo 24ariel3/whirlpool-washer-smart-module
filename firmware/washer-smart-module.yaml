@@ -1597,6 +1597,14 @@ text_sensor:
           case 0x04: return {"Coast Down"};
           default: break;
         }
+      } else if (prog == 0x07) {
+        // Verified on Duvet via sessions b7c294ef (0x08) & 0a317676 (0x0D) + live panel checks (0x08/0x0B Rinse, 0x0D Spin/Drain).
+        switch (id(reg60_s3)) {
+          case 0x08:
+          case 0x0B: return {"Rinsing"};
+          case 0x0D: return {"Spinning / Drain"};
+          default: break;
+        }
       }
       switch (id(reg60_s3)) {
         case 0x00: return {"Sensing / Fill"};
