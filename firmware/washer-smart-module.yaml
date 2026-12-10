@@ -1062,13 +1062,14 @@ binary_sensor:
     lambda: |-
       // Diagnostic watcher for never-observed-live S[0] flags (e.g. bit 6 = 0x40 active fault,
       // bit 0 == 0 F09.01), unseen S[1] bits (6=Safety Recovery, 1=Door Open/Lock Warning,
-      // 0=Reduced Spin; mask 0x43), or unseen S[2] states outside 0x00..0x10 and 0x1C..0x20.
+      // 0=Reduced Spin; mask 0x43), or unseen S[2] states outside proven wash/special slots.
       if (!id(reg60_valid) || (id(reg62_valid) && id(reg62_b10) == 0x01)) return false;
       const uint8_t s0 = id(reg60_s0);
       const bool abnormal_s0 = (s0 != 0x00 && s0 != 0x01 && s0 != 0x85);
       const bool unknown_s1 = (id(reg60_s1) & 0x43) != 0;
       const uint8_t s2 = id(reg60_s2);
-      const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x1C && s2 <= 0x20);
+      const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) ||
+                            (s2 >= 0x17 && s2 <= 0x19) || (s2 >= 0x1C && s2 <= 0x20);
       return abnormal_s0 || unknown_s1 || !known_s2;
 
   - platform: gpio
@@ -1297,10 +1298,11 @@ text_sensor:
       if (id(reg60_s2) == 0x20) {
         return {"Paused"};
       }
-      // Restrict active detection to proven wash slots (0x01..0x10) so post-abort thermal
-      // door-lock cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11..0x1B) never
-      // falsely report "Running" (verified in 32e77399 + dual-MCU dump analysis).
-      const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+      // Restrict active detection to proven dial/remapped wash slots (0x01..0x10, 0x12..0x15, 0x17..0x19)
+      // so post-abort cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11, 0x16, 0x1A..0x1B)
+      // never falsely report "Running".
+      const uint8_t s2 = id(reg60_s2);
+      const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
       bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
       if (active || id(was_running)) {
         if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+"};
@@ -1328,14 +1330,19 @@ text_sensor:
       if (!id(reg62_valid) && !id(reg60_valid)) return {"None"};
       uint8_t p = id(reg62_valid) ? id(reg62_b9) : id(reg60_s3);
       if (p == 0x00 && id(reg60_valid)) {
-        const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
-        p = wash_slot ? id(reg60_s2) : id(reg60_s3);
+        const uint8_t s2 = id(reg60_s2);
+        const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
+        p = wash_slot ? s2 : id(reg60_s3);
       }
       switch (p) {
         case 0x01: return {"Mixed"};
-        case 0x02: return {"White"};
+        case 0x02:
+        case 0x12:
+        case 0x13:
+        case 0x14: return {"White"};
         case 0x03: return {"Cotton"};
-        case 0x04: return {"ECO 40-60"};
+        case 0x04:
+        case 0x15: return {"ECO 40-60"};
         case 0x06: return {"Sport"};
         case 0x07: return {"Duvet"};
         case 0x08: return {"Steam Refresh"};
@@ -1345,7 +1352,10 @@ text_sensor:
         case 0x0C: return {"20°C"};
         case 0x0E: return {"Wool"};
         case 0x0F: return {"Delicates"};
-        case 0x10: return {"Synthetics"};
+        case 0x10:
+        case 0x17:
+        case 0x18:
+        case 0x19: return {"Synthetics"};
         default: {
           char buf[24];
           snprintf(buf, sizeof(buf), "Program (0x%02X)", p);
@@ -1534,13 +1544,14 @@ text_sensor:
             : 0U;
         return (!id(was_running) && delay_min > 0) ? "Paused (Start Delay)" : "Paused";
       }
-      const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+      const uint8_t s2 = id(reg60_s2);
+      const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
       bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
       if (!active && !id(was_running)) return {"Menu / Ready"};
       if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+ Tumbling"};
       uint8_t prog = id(reg62_b9);
-      if (prog == 0x00 && id(reg60_s2) != 0x00) {
-        prog = id(reg60_s2);
+      if (prog == 0x00 && s2 != 0x00) {
+        prog = s2;
       }
       if (prog == 0x01) {
         // Mixed (0x01) video-verified 21-step phase mapping (session 20261122T165837Z-d97f602d).
@@ -2103,10 +2114,11 @@ interval:
 
             const bool ui_standby = id(reg62_valid) && id(reg62_b10) == 0x01;
             const bool fault_mode = (id(reg60_s0) & 0x40) != 0;
-            // Restrict active/running tracking to proven wash slots (0x01..0x10) so post-abort
-            // thermal door-lock cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11..0x1B)
-            // never falsely start was_running / program_runtime_ms (32e77399 + dump analysis).
-            const bool wash_slot = (id(reg60_s2) >= 0x01 && id(reg60_s2) <= 0x10);
+            // Restrict active/running tracking to proven dial and option-remapped wash slots
+            // (0x01..0x10, 0x12..0x15, 0x17..0x19) so post-abort cooldown (S[2]=0x00) or unseen
+            // safety/fault cycles (>0x20, 0x11, 0x16, 0x1A..0x1B) never falsely start runtime.
+            const uint8_t s2 = id(reg60_s2);
+            const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
             const bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
             const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
             const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
@@ -2453,7 +2465,8 @@ interval:
                       if (id(protocol_anomaly_text).empty()) {
                         const bool known_s0 = (s0 == 0x00 || s0 == 0x01 || s0 == 0x85);
                         const bool unknown_s1 = (s1 & 0x43) != 0;
-                        const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x1C && s2 <= 0x20);
+                        const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) ||
+                                              (s2 >= 0x17 && s2 <= 0x19) || (s2 >= 0x1C && s2 <= 0x20);
                         const bool unexpected_s45 = (s4 != 0x00 || s5 != 0x00) &&
                             id(reg62_valid) && id(reg62_b10) == 0x02 && id(reg62_b5) <= 0x01 &&
                             ((s2 != 0x00 && s2 != 0x1E && s2 != 0x20) || (s2 == 0x20 && id(was_running)));
@@ -2499,7 +2512,8 @@ interval:
                         id(decoded_cmd62_hex).publish_state(hex62);
                       }
                       if (id(protocol_anomaly_text).empty()) {
-                        const bool known_b6 = (b6 <= 0x11) || (b6 == 0x1D) || (b6 == 0x1E);
+                        const bool known_b6 = (b6 <= 0x11) || (b6 >= 0x13 && b6 <= 0x16) ||
+                                              (b6 >= 0x18 && b6 <= 0x1A) || (b6 == 0x1D) || (b6 == 0x1E);
                         if (!known_b6 || b7 > 0x04 || b8 > 0x02 || b10 > 0x02) {
                           char anom[96];
                           snprintf(anom, sizeof(anom), "CMD%02X B=[%s]", cmd, hex62);

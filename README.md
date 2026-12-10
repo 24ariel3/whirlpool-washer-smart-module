@@ -248,7 +248,7 @@ Registers, checksums (`ch=0x00 SUM8` vs. `ch=0x01 CRC-16/CCITT-FALSE`), and stat
 |---|---|---|---|---|
 | `0x00` | `0x49` | `0x01` / `0x28` (`40 B`) | `SUM8` | Boot handshake (`2×`): ACU `FW2` (`+03..+05`), Setting File base (`0x6000`), Lookup Table (`0x2ECA`), Fault History (`0x3194`), Active Fault (`0x27F0`) |
 | `0x01` | `0x60` | `0x01` / `0x07` (`7 B`) | `CRC-16` | Polled every `~0.64 s`: status flags (`S[0..1]`), active mode/program (`S[2]`), sub-phase (`S[3]`), Start Delay min (`S[4..5]`), sump NTC °C (`S[6]`) |
-| `0x01` | `0x61` / `0x62` | `0x0B` (`11 B`) | `CRC-16` | UI config write (`0x61`) & ACU loopback (`0x62`): Temp (`B[0]`), Spin (`B[1]`), Rinse (`B[2]`), Clean+ (`B[3]`), FreshCare+ (`B[4]`), Start Delay (`B[5]`), `ACU_SLOT` (`B[6]`), Action (`B[7]`), Key Lock (`B[8]`), Dial (`B[9]`), Power (`B[10]`) |
+| `0x01` | `0x61` / `0x62` | `0x0B` (`11 B`) | `CRC-16` | UI config write (`0x61`) & ACU loopback (`0x62`): Temp (`B[0]`), Spin (`B[1]`), Rinse (`B[2]`), Clean+ (`B[3]`), FreshCare+ (`B[4]`), Start Delay (`B[5]`), `ACU_SLOT` (`B[6]`, nominal `B[9]+1` or option-remapped `0x13..0x16`/`0x18..0x1A`), Action (`B[7]`), Key Lock (`B[8]`), Dial (`B[9]`), Power (`B[10]`) |
 | `0x01` | `0x3F` | `0x04` / `1..12 B` | `CRC-16` | Logical RAM/Flash read: boot Setting File CRC (`0x93D0`), `12 B` progress block (`0x2F94` / `STEP_MASK`), Autotest fault recall (`0x3194`, `0x27F0`) |
 | `0x01` | `0x20` | `0x04` (`4 B`) | `CRC-16` | UI writes elapsed minutes to `0x2F9E` (`~60.76 s` cadence + adaptive `6th Sense` jumps) |
 | `0x01` | `0x5F` | `0x02` (`2 B`) | `CRC-16` | `01 04` Autotest service signal; `01 06` unlock-gated cold sleep (`~30.8 s` post-unlock); `01 07` warm wake |
@@ -302,9 +302,9 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 
 - **Unseen Mid-Cycle Live Faults (*Unverified live on `FFB 8248 BV IL`*):**
   - Live `S[0] bit 6` (`0x40`) + `0x27F0` active fault codes (`F01–F19`, `F05` Water Filter Clogged) are wired into `Fault Code`, `Protocol Anomaly Latch`, and `Unverified Alert Flag`, awaiting first natural live occurrence.
-  - **`S[1] bit 1` (`0x02`, Door Open / Lock Warning):** Needs a 5-second dry door-ajar test to observe live on `FFB 8248 BV IL`.
+  - **`S[1] bit 1` (`0x02`, Door Open / Lock Warning):** Open-door idle `Start-Pause` presses chirp locally (`~0.84 s`) with `S[1] = 0x00` and emit no `Cmd 0x61`; bit `0x02` is gated behind a closed-door `Start` actuator failure and remains uncaptured live on `FFB 8248 BV IL`.
   - **`S[1] bit 0` (`0x01`, Reduced Spin)** and **`S[1] bit 6` (`0x40`, Safety Recovery):** Never observed non-zero live yet (`Unverified Alert Flag` watches bitmask `0x43`).
-- **Remaining Sub-Phase & Prewash Details:** Pre-start duration tables are verified across all **`14/14` programs** (`Temperature`, `Spin`, `FreshCare+`, `Clean+`, and `Intensive Rinse`); remaining items are `White 90°C` `B[6]` prewash slot confirmation and `S[3]` sub-phase ladders beyond `Mixed`, `Spin & Drain`, `Rinse & Spin`, `Autotest`, and `Demo`.
+- **Remaining Sub-Phase Details:** Pre-start duration tables and `B[6]` `ACU_SLOT` mappings (nominal plus `White Clean+` `0x13..0x15`, `ECO <= 40°C` `0x16`, and `Synthetics Clean+` `0x18..0x1A`) are verified across all **`14/14` programs**; remaining items are `S[3]` sub-phase ladders beyond `Mixed`, `Spin & Drain`, `Rinse & Spin`, `Autotest`, and `Demo`.
 - **Optional Next Features:** Automatic event-triggered jingles (e.g., Wash Complete / Door Unlock), and `LookupTable[53]` (`6th Sense` load-sensing struct) live decode once observed on `Cmd 0x3F`.
 
 ---
