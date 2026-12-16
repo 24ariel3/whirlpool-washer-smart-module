@@ -1069,7 +1069,7 @@ binary_sensor:
       const bool unknown_s1 = (id(reg60_s1) & 0x43) != 0;
       const uint8_t s2 = id(reg60_s2);
       const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) ||
-                            (s2 >= 0x17 && s2 <= 0x19) || (s2 >= 0x1C && s2 <= 0x20);
+                            (s2 >= 0x17 && s2 <= 0x1A) || (s2 >= 0x1C && s2 <= 0x20);
       return abnormal_s0 || unknown_s1 || !known_s2;
 
   - platform: gpio
@@ -1299,10 +1299,10 @@ text_sensor:
         return {"Paused"};
       }
       // Restrict active detection to proven dial/remapped wash slots (0x01..0x10, 0x12..0x15, 0x17..0x19)
-      // so post-abort cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11, 0x16, 0x1A..0x1B)
-      // never falsely report "Running".
+      // plus live-verified recovery sub-cycle 0x1A so post-abort cooldown (S[2]=0x00) or unseen
+      // safety/fault cycles (>0x20, 0x11, 0x16, 0x1B) never falsely report "Running".
       const uint8_t s2 = id(reg60_s2);
-      const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
+      const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x1A);
       bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
       if (active || id(was_running)) {
         if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+"};
@@ -1331,7 +1331,7 @@ text_sensor:
       uint8_t p = id(reg62_valid) ? id(reg62_b9) : id(reg60_s3);
       if (p == 0x00 && id(reg60_valid)) {
         const uint8_t s2 = id(reg60_s2);
-        const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
+        const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x1A);
         p = wash_slot ? s2 : id(reg60_s3);
       }
       switch (p) {
@@ -1536,6 +1536,7 @@ text_sensor:
       if (id(reg60_s2) == 0x1E) return {"Waiting (Start Delay)"};
       if (id(reg60_s2) == 0x20) {
         if ((id(reg60_s1) & 0x04) != 0) return {"Paused (No Water - h2o)"};
+        if (id(reg60_s3) == 0x1A) return {"Paused (Recovery)"};
         if (id(reg60_s3) == 0x1C) return {"Paused (Autotest)"};
         if (id(reg60_s3) == 0x1D) return {"Paused (Demo Mode)"};
         const bool delay_enabled = !id(reg62_valid) || id(reg62_b5) > 0x01;
@@ -1545,10 +1546,16 @@ text_sensor:
         return (!id(was_running) && delay_min > 0) ? "Paused (Start Delay)" : "Paused";
       }
       const uint8_t s2 = id(reg60_s2);
-      const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
+      const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x1A);
       bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
       if (!active && !id(was_running)) return {"Menu / Ready"};
       if ((id(reg60_s1) & 0x20) != 0) return {"FreshCare+ Tumbling"};
+      if (s2 == 0x1A) {
+        // Live-verified on Mixed 40C (2026-12-16): 12m33s mid-rinse recovery sub-cycle
+        // (S[3] 0x00->0x01->0x02, 27->21C cold flush, auto-resumes prior cycle S[3]);
+        // matches WINDY Antifoam / RX130 pre-Autotest pushed safety cycle behavior.
+        return {"Recovery / Antifoam"};
+      }
       uint8_t prog = id(reg62_b9);
       if (prog == 0x00 && s2 != 0x00) {
         prog = s2;
@@ -2123,13 +2130,15 @@ interval:
             const bool ui_standby = id(reg62_valid) && id(reg62_b10) == 0x01;
             const bool fault_mode = (id(reg60_s0) & 0x40) != 0;
             // Restrict active/running tracking to proven dial and option-remapped wash slots
-            // (0x01..0x10, 0x12..0x15, 0x17..0x19) so post-abort cooldown (S[2]=0x00) or unseen
-            // safety/fault cycles (>0x20, 0x11, 0x16, 0x1A..0x1B) never falsely start runtime.
+            // (0x01..0x10, 0x12..0x15, 0x17..0x19) plus live-verified recovery sub-cycle 0x1A so
+            // post-abort cooldown (S[2]=0x00) or unseen safety/fault cycles (>0x20, 0x11, 0x16, 0x1B)
+            // never falsely start runtime.
             const uint8_t s2 = id(reg60_s2);
-            const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x19);
+            const bool wash_slot = (s2 >= 0x01 && s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) || (s2 >= 0x17 && s2 <= 0x1A);
             const bool active = (id(reg60_s1) & 0x10) != 0 && wash_slot;
             const bool freshcare_active = (id(reg60_s1) & 0x20) != 0;
             const bool timer_hold = (id(reg60_s1) & 0x80) != 0;
+            const bool recovery_hold = s2 == 0x1A;
             const bool paused = id(reg60_s2) == 0x20;
             const bool autotest_mode = id(reg60_s2) == 0x1C;
             const bool demo_mode = id(reg60_s2) == 0x1D;
@@ -2185,15 +2194,16 @@ interval:
             }
 
             // UI runs a free-running 60.76 s oscillator and suppresses decrements when
-            // S[1] bit 7 (TIMER_HOLD, e.g. rebalance) or bit 5 (FRESHCARE_ACTIVE) is set.
+            // S[1] bit 7 (TIMER_HOLD, e.g. rebalance), bit 5 (FRESHCARE_ACTIVE), or
+            // S[2] == 0x1A (pushed safety/antifoam recovery) is active.
             while (cycle_elapsed_ms >= ui_tick_ms) {
               cycle_elapsed_ms -= ui_tick_ms;
-              if (!timer_hold && !freshcare_active && estimate_budget_minutes > 1) {
+              if (!timer_hold && !freshcare_active && !recovery_hold && estimate_budget_minutes > 1) {
                 estimate_budget_minutes--;
               }
             }
             id(remaining_minutes) = std::max(1, estimate_budget_minutes);
-            if (clock_running && id(reg62_b9) == 0x09 && id(reg60_s3) == 0x03) {
+            if (clock_running && !recovery_hold && id(reg62_b9) == 0x09 && id(reg60_s3) == 0x03) {
               apply_remaining_jump(2);
             }
           };
@@ -2479,7 +2489,7 @@ interval:
                         const bool known_s0 = (s0 == 0x00 || s0 == 0x01 || s0 == 0x85);
                         const bool unknown_s1 = (s1 & 0x43) != 0;
                         const bool known_s2 = (s2 <= 0x10) || (s2 >= 0x12 && s2 <= 0x15) ||
-                                              (s2 >= 0x17 && s2 <= 0x19) || (s2 >= 0x1C && s2 <= 0x20);
+                                              (s2 >= 0x17 && s2 <= 0x1A) || (s2 >= 0x1C && s2 <= 0x20);
                         const bool unexpected_s45 = (s4 != 0x00 || s5 != 0x00) &&
                             id(reg62_valid) && id(reg62_b10) == 0x02 && id(reg62_b5) <= 0x01 &&
                             ((s2 != 0x00 && s2 != 0x1E && s2 != 0x20) || (s2 == 0x20 && id(was_running)));
