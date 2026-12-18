@@ -33,3 +33,14 @@ schematics/~*.lck
 /docs/reference/*.csv
 /docs/reference/*.xlsx
 
+# SolidWorks temp, lock, and auto-backup files
+~$*.SLD*
+~$*.sld*
+Backup (*)*
+*.swb
+
+# OS metadata files
+.DS_Store
+Thumbs.db
+desktop.ini
+
