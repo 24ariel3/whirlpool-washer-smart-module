@@ -1,5 +1,11 @@
 # Whirlpool FFB 8248 BV IL Smart Module & WINDY I²C Reverse Engineering
 
+### See It in Action
+
+*Control your washing machine remotely with zero cloud — tune wash cycles, track real-time phases, sump temperature, and fault alerts, trigger safety-confirmed Child Lock, and play custom piezo buzzer melodies right from Home Assistant ([see all 3 walkthroughs below](#live-compact-mode-walkthroughs-home-assistant-dark)).*
+
+![Live Home Assistant Whirlpool washer card demonstrating remote option control, mid-wash pause, and Key Lock](./photos/readme/14-ha-remote-control.gif)
+
 Non-invasive, 100% local ESP32 + ESPHome smart module and clean-room **Whirlpool / Indesit WINDY** I²C protocol reverse-engineering project for the **Whirlpool `FFB 8248 BV IL`** (8 kg Inverter, `FreshCare+ Big Digit`) washing machine.
 
 By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing cleanly with the front-panel switches and piezo buzzer, a $5 ESP32 turns an offline appliance into a full Home Assistant controller — with zero cloud dependencies, zero protocol transmit interference, and all factory safety interlocks untouched.
@@ -14,12 +20,6 @@ By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing c
 - **Actionable Alerts & Fault Decoding:** Real-time detection for wash end, door closed/locked, `h2o` (no water), timer-hold/unbalance sensing, and live `Fxx` ACU fault codes with `S[5]` sub-codes.
 - **Custom Piezo Buzzer Melodies:** Hardware-PWM (`LEDC`) melody player on `GPIO13` (pure High-Z idle) with 6 selectable tracks, plus a CLI toolkit to compile custom `.melody` / `.rtttl` / `.mid` files into C++17 tables and audition piezo-modeled `.wav` previews.
 - **Complete Open Hardware & Protocol Docs:** KiCad schematic + BOM, annotated PCB wiring walkthrough, printable SolidWorks 3D enclosure (`STL`), and documented **Whirlpool/Indesit WINDY `0x48` I²C protocol specification**.
-
-### See It in Action
-
-*Interactive Home Assistant compact card (`v1.1.6`) tuning `Synthetics` options, starting the wash, pausing mid-cycle to open the door, resuming, and engaging the `3 s` Child Key Lock — [see all 3 walkthroughs below](#live-compact-mode-walkthroughs-home-assistant-dark).*
-
-![Live Home Assistant Whirlpool washer card demonstrating remote option control, mid-wash pause, and Key Lock](./photos/readme/14-ha-remote-control.gif)
 
 > [!CAUTION]
 > **NON-ISOLATED MAINS-REFERENCED GROUND — READ BEFORE WIRING OR FLASHING:**  
