@@ -15,6 +15,12 @@ By tapping the internal `~47 kHz` UI-to-ACU I²C bus passively and interfacing c
 - **Custom Piezo Buzzer Melodies:** Hardware-PWM (`LEDC`) melody player on `GPIO13` (pure High-Z idle) with 6 selectable tracks, plus a CLI toolkit to compile custom `.melody` / `.rtttl` / `.mid` files into C++17 tables and audition piezo-modeled `.wav` previews.
 - **Complete Open Hardware & Protocol Docs:** KiCad schematic + BOM, annotated PCB wiring walkthrough, printable SolidWorks 3D enclosure (`STL`), and documented **Whirlpool/Indesit WINDY `0x48` I²C protocol specification**.
 
+### See It in Action
+
+*Interactive Home Assistant compact card (`v1.1.6`) tuning `Synthetics` options, starting the wash, pausing mid-cycle to open the door, resuming, and engaging the `3 s` Child Key Lock — [see all 3 walkthroughs below](#live-compact-mode-walkthroughs-home-assistant-dark).*
+
+![Live Home Assistant Whirlpool washer card demonstrating remote option control, mid-wash pause, and Key Lock](./photos/readme/14-ha-remote-control.gif)
+
 > [!CAUTION]
 > **NON-ISOLATED MAINS-REFERENCED GROUND — READ BEFORE WIRING OR FLASHING:**  
 > The Whirlpool `FFB 8248 BV IL` ACU and UI PCBs derive their low-voltage `+12.7 V` and logic rails from a **non-isolated mains-referenced supply**. The low-voltage `GND` shared by the smart module is **live relative to Earth/Neutral** depending on plug orientation.  

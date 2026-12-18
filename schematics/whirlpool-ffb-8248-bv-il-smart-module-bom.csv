@@ -1,16 +1,16 @@
-Refs,Value,Description,Footprint,Qty
-C1,470uF_25V,Polarized capacitor,,1
-C2,220uF_10V,Polarized capacitor,,1
-"C3,C4",100nF,Unpolarized capacitor,,2
-"C5,C6",15pF,Unpolarized capacitor,,2
-D1,1N4148,Diode,,1
-J1,J1_2Pin_Main_Power,2-pin 12V main power header from ACU board,,1
-J2,J2_12Pin_Control_Header,12-pin control header to Whirlpool UI board,,1
-Q1,2N3904,"NPN transistor, emitter/base/collector",,1
-R1,10R,Resistor,,1
-R2,4.7k,Resistor,,1
-R3,10k,Resistor,,1
-"R4,R5",2k2,Resistor,,2
-R6-R13,150R,Resistor,,8
-U1,Mini560_5V_Buck,Mini560 5V synchronous buck converter module,,1
-U2,DOIT_ESP32_DevKit_V1,DOIT ESP32 DevKit V1 30-pin module,,1
+"Refs","Value","Description","Footprint","Qty"
+"C1","470uF_25V","Polarized capacitor","","1"
+"C2","220uF_10V","Polarized capacitor","","1"
+"C3,C4","100nF","Unpolarized capacitor","","2"
+"C5,C6","15pF","Unpolarized capacitor","","2"
+"D1","1N4148","Diode","","1"
+"J1","J1_2Pin_Main_Power","2-pin 12V main power header from ACU board","","1"
+"J2","J2_12Pin_Control_Header","12-pin control header to Whirlpool UI board","","1"
+"Q1","2N3904","NPN transistor, emitter/base/collector","","1"
+"R1","10R","Resistor","","1"
+"R2","4.7k","Resistor","","1"
+"R3","10k","Resistor","","1"
+"R4,R5","2k2","Resistor","","2"
+"R6-R13","150R","Resistor","","8"
+"U1","Mini560_5V_Buck","Mini560 5V synchronous buck converter module","","1"
+"U2","DOIT_ESP32_DevKit_V1","DOIT ESP32 DevKit V1 30-pin module","","1"

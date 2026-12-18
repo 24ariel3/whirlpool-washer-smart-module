@@ -188,13 +188,44 @@ def parse_kicad_netlist(net_path: Path):
     return components, nets, pin_to_net
 
 
-def run_kicad_cli(kicad_cli: Path, args: list[str], timeout: int = 15) -> subprocess.CompletedProcess:
+def build_kicad_env(kicad_cli: Path, scratch_dir: Path | None = None) -> dict[str, str]:
+    """Provide KiCad symbol tables and library env vars when running headless or sandboxed."""
+    env = os.environ.copy()
+    if env.get("KICAD_CONFIG_HOME") or scratch_dir is None:
+        return env
+    share_kicad = kicad_cli.resolve().parent.parent / "share" / "kicad"
+    tmpl_sym = share_kicad / "template" / "sym-lib-table"
+    sym_dir = share_kicad / "symbols"
+    major_match = re.search(r"KiCad[/\\](\d+)", str(kicad_cli), re.IGNORECASE)
+    major = major_match.group(1) if major_match else "10"
+    sym_env_key = f"KICAD{major}_SYMBOL_DIR"
+    if sym_dir.is_dir() and not env.get(sym_env_key):
+        env[sym_env_key] = str(sym_dir)
+    if tmpl_sym.is_file() and sym_dir.is_dir():
+        cfg_ver = scratch_dir / "kicad_cfg" / f"{major}.0"
+        cfg_ver.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tmpl_sym, cfg_ver / "sym-lib-table")
+        (scratch_dir / "appdata").mkdir(parents=True, exist_ok=True)
+        (scratch_dir / "localappdata").mkdir(parents=True, exist_ok=True)
+        env["APPDATA"] = str(scratch_dir / "appdata")
+        env["LOCALAPPDATA"] = str(scratch_dir / "localappdata")
+        env["KICAD_CONFIG_HOME"] = str(scratch_dir / "kicad_cfg")
+    return env
+
+
+def run_kicad_cli(
+    kicad_cli: Path,
+    args: list[str],
+    timeout: int = 15,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess:
     kwargs = {
         "stdin": subprocess.DEVNULL,
         "capture_output": True,
         "text": True,
         "timeout": timeout,
         "check": False,
+        "env": env,
     }
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -277,6 +308,9 @@ class SchematicKiCadCliTests(unittest.TestCase):
         cls.kicad_cli = find_kicad_cli()
         if cls.kicad_cli is None:
             raise unittest.SkipTest("kicad-cli not installed; skipping live KiCad ERC/netlist checks")
+        cls._kicad_tmpdir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._kicad_tmpdir.cleanup)
+        cls.kicad_env = build_kicad_env(cls.kicad_cli, Path(cls._kicad_tmpdir.name))
         # Single fast probe so sandboxed runs skip the whole class immediately without hanging
         with tempfile.TemporaryDirectory() as tmpdir:
             probe_erc = Path(tmpdir) / "probe_erc.json"
@@ -292,7 +326,8 @@ class SchematicKiCadCliTests(unittest.TestCase):
                     str(probe_erc),
                     str(SCHEMATIC_FILE),
                 ],
-                timeout=8,
+                timeout=25,
+                env=cls.kicad_env,
             )
             cls.erc_proc = proc
             cls.erc_report = (
@@ -328,6 +363,7 @@ class SchematicKiCadCliTests(unittest.TestCase):
                     str(net_path),
                     str(SCHEMATIC_FILE),
                 ],
+                env=self.kicad_env,
             )
             self.assertEqual(proc.returncode, 0, f"kicad-cli netlist export failed: {proc.stderr}")
 
@@ -451,6 +487,7 @@ class SchematicKiCadCliTests(unittest.TestCase):
                     str(fresh_bom),
                     str(SCHEMATIC_FILE),
                 ],
+                env=self.kicad_env,
             )
             self.assertEqual(proc.returncode, 0, f"kicad-cli bom export failed: {proc.stderr}")
             self.assertEqual(

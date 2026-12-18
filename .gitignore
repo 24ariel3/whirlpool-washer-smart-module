@@ -25,3 +25,11 @@ schematics/~*.lck
 /docs/reference/whirlpool-windy-strip-full-wiring-diagrams.pdf
 /firmware/dump/
 
+# Internal engineering notes, agent workspace config, session runners, and timing tables
+/.agents/
+/AGENTS.md
+/docs/whirlpool-windy-traceability-and-research.md
+/tools/camera_session/
+/docs/reference/*.csv
+/docs/reference/*.xlsx
+

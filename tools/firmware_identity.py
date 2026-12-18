@@ -150,7 +150,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("prepare", help="Create a stamped copy for the ESPHome Dashboard")
     check = commands.add_parser("verify", help="Compare the saved YAML and an OTA image with the running firmware")
-    check.add_argument("--device", default="http://192.168.0.26/", help="ESPHome web server base URL")
+    check.add_argument("--device", default="http://washing-machine.local/", help="ESPHome web server base URL")
     check.add_argument("--image", type=Path, help="Unsigned ESP32 OTA application .bin from the build")
     args = parser.parse_args()
     if args.command == "verify":
