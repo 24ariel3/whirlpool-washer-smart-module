@@ -279,6 +279,25 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 
 ![Home Assistant Whirlpool FFB 8248 BV IL Fascia Card](./photos/readme/12-home-assistant-card.png)
 
+### Live Compact-Mode Walkthroughs (Home Assistant Dark)
+
+In narrower dashboard columns (`< 640 px` or `show_dial: never`), the card compacts the rotary dial into a header bar while keeping full touch controls, live telemetry chips, and melody playback:
+
+#### 1. Full Wash Lifecycle (`Door Open` → `Main Wash` → `FreshCare+` → `End`)
+Starts a `Mixed 40°C` wash after the door closes, tracks `Entrapment / Startup`, `Washing / Main Wash` heating (`20°C → 40°C`), `Rinsing`, `Spinning / Drain`, and `FreshCare+ Tumbling`, then unlocks on `Complete (End)`.
+
+![Home Assistant compact dark card showing a full wash lifecycle from door open through FreshCare+ and End](./photos/readme/13-ha-wash-lifecycle.gif)
+
+#### 2. Everyday Remote Control, Mid-Wash Pause & Child Key Lock
+Adjusts `Synthetics` options (`Clean+ Light`, `Intensive Rinse +1` dropping duration `3:07 → 1:10`, `FreshCare+ ON`, `Spin 800`), pauses mid-wash to unlock and open the door, resumes, and engages `3 s` Key Lock via the safety confirmation bar.
+
+![Home Assistant compact dark card showing option tuning, mid-wash pause and door open, and 3-second Key Lock](./photos/readme/14-ha-remote-control.gif)
+
+#### 3. Smart Alerts (`h2o` / `F05`), Service Autotest (`18:88` / `F20`) & Piezo Buzzer
+Shows blinking `h2o` (no water) and `F05` (water filter clogged) alerts, steps through `Autotest` (`18:88` lamp test → stored `F20`), and switches `Buzzer Melody` to `Stan (Long, G minor)` before pressing `Play / Stop`.
+
+![Home Assistant compact dark card showing h2o, F05 fault, Autotest 18:88 and F20, and custom Buzzer Melody playback](./photos/readme/15-ha-alerts-and-buzzer.gif)
+
 ---
 
 ## 8. What We Achieved & What Works Today
@@ -382,7 +401,7 @@ All dashboard assets live under [`homeassistant/`](./homeassistant/README.md):
 │   └── README.md                                  # Card install, config options & HA safety automations
 ├── melodies/                                      # 13 arranged .melody scores (5 songs), piezo/raw WAVs & C++17 tables
 ├── photos/
-│   └── readme/                                    # Web-sized build & annotated PCB tap walkthrough images
+│   └── readme/                                    # Build walkthrough images, UI preview & live HA dashboard GIFs
 ├── schematics/                                    # KiCad 10 schematic, JPEG export & BOM CSV
 └── tools/
     ├── firmware_identity.py                       # Stamped YAML builder & OTA SHA-256 verification
